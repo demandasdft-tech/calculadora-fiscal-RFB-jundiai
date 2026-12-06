@@ -1,4 +1,8 @@
-from fastapi import FastAPI, Request, UploadFile, File, Form
+import threading
+import time
+from typing import Callable, Optional
+
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, Response, JSONResponse
 import httpx
 
@@ -6,7 +10,14 @@ from app.engine_manager import EngineManager
 from app.xml_importer import parse_fiscal_xml
 
 manager = EngineManager()
-app = FastAPI(title="Calculadora Fiscal RFB - Jundiaí", version="0.2.0")
+app = FastAPI(title="Calculadora Fiscal RFB - Jundiaí (Hub Local)", version="0.3.0")
+
+_shutdown_hook: Optional[Callable[[], None]] = None
+
+
+def register_shutdown_hook(fn: Callable[[], None]):
+    global _shutdown_hook
+    _shutdown_hook = fn
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -30,23 +41,50 @@ async def api_restart():
     return {"ok": True, "message": "Motores reiniciados."}
 
 
+@app.post("/api/shutdown")
+async def api_shutdown():
+    def _do_shutdown():
+        time.sleep(0.25)
+        manager.stop_all()
+        if _shutdown_hook is not None:
+            _shutdown_hook()
+
+    threading.Thread(target=_do_shutdown, daemon=True).start()
+    return {"ok": True, "message": "Encerrando Hub e motores da RFB."}
+
+
 @app.get("/api/logs/{engine}")
 async def api_logs(engine: str):
     return {"engine": engine, "log": manager.read_log(engine)}
 
 
+async def _extract_xml_bytes(request: Request) -> bytes:
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        data = await request.json()
+        xml_str = data.get("xml") or data.get("xml_text") or ""
+        return str(xml_str).encode("utf-8") if str(xml_str).strip() else b""
+    if "multipart/form-data" in ctype or "application/x-www-form-urlencoded" in ctype:
+        form = await request.form()
+        up = form.get("xml_file")
+        if up is not None and hasattr(up, "read"):
+            content = await up.read()
+            if content:
+                return content
+        txt = form.get("xml_text") or form.get("xml") or ""
+        return str(txt).encode("utf-8") if str(txt).strip() else b""
+    return await request.body()
+
+
 @app.post("/api/parse-xml")
-async def api_parse_xml(
-    xml_text: str = Form(""),
-    xml_file: UploadFile | None = File(default=None),
-):
+async def api_parse_xml(request: Request):
     try:
-        if xml_file is not None and xml_file.filename:
-            raw_bytes = await xml_file.read()
-        elif xml_text.strip():
-            raw_bytes = xml_text.encode("utf-8")
-        else:
-            return JSONResponse({"erro": "Selecione um arquivo XML para importar."}, status_code=400)
+        raw_bytes = await _extract_xml_bytes(request)
+        if not raw_bytes.strip():
+            return JSONResponse(
+                {"erro": "Envie XML em JSON ({'xml': '...'}), multipart (xml_file/xml_text) ou application/xml."},
+                status_code=400,
+            )
         parsed = parse_fiscal_xml(raw_bytes)
         return JSONResponse(parsed)
     except Exception as exc:
@@ -54,21 +92,36 @@ async def api_parse_xml(
 
 
 @app.post("/api/proxy/danfse")
-async def proxy_danfse(
-    stc: int = Form(0),
-    canhoto: bool = Form(True),
-    xml_text: str = Form(""),
-    xml_file: UploadFile | None = File(default=None),
-):
-    if xml_file is not None and xml_file.filename:
-        raw_bytes = await xml_file.read()
-    elif xml_text.strip():
-        raw_bytes = xml_text.encode("utf-8")
+async def proxy_danfse(request: Request):
+    ctype = (request.headers.get("content-type") or "").lower()
+    stc_val = request.query_params.get("stc", "0")
+    canhoto_val = request.query_params.get("canhoto", "true")
+
+    if "multipart/form-data" in ctype or "application/x-www-form-urlencoded" in ctype:
+        form = await request.form()
+        if "stc" in form and "stc" not in request.query_params:
+            stc_val = str(form.get("stc"))
+        if "canhoto" in form and "canhoto" not in request.query_params:
+            canhoto_val = str(form.get("canhoto"))
+        up = form.get("xml_file")
+        if up is not None and hasattr(up, "read"):
+            raw_bytes = await up.read()
+        else:
+            raw_bytes = str(form.get("xml_text") or form.get("xml") or "").encode("utf-8")
+    elif "application/json" in ctype:
+        data = await request.json()
+        raw_bytes = str(data.get("xml") or data.get("xml_text") or "").encode("utf-8")
     else:
-        return JSONResponse({"erro": "Envie um arquivo XML ou cole o conteúdo XML."}, status_code=400)
+        raw_bytes = await request.body()
+
+    if not raw_bytes.strip():
+        return JSONResponse({"erro": "Envie o XML no corpo (application/xml), JSON ou upload."}, status_code=400)
 
     target = f"http://127.0.0.1:{manager.ports['danfse']}/api/danfse"
-    params = {"stc": stc, "canhoto": str(canhoto).lower()}
+    params = {
+        "stc": str(stc_val),
+        "canhoto": str(canhoto_val).lower(),
+    }
     try:
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
@@ -103,7 +156,7 @@ async def _forward_request(base_url: str, path: str, request: Request) -> Respon
             resp = await client.request(
                 method=request.method,
                 url=url,
-                params=dict(request.query_params),
+                params=list(request.query_params.multi_items()),
                 content=body if body else None,
                 headers=headers,
             )
@@ -119,13 +172,13 @@ async def _forward_request(base_url: str, path: str, request: Request) -> Respon
         )
 
 
-@app.api_route("/api/proxy/regime-regular/{path:path}", methods=["GET", "POST"])
+@app.api_route("/api/proxy/regime-regular/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def proxy_regime_regular(path: str, request: Request):
     base = f"http://127.0.0.1:{manager.ports['regime_regular']}/api/calculadora"
     return await _forward_request(base, path, request)
 
 
-@app.api_route("/api/proxy/simples/{path:path}", methods=["GET", "POST"])
+@app.api_route("/api/proxy/simples/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def proxy_simples(path: str, request: Request):
     base = f"http://127.0.0.1:{manager.ports['simples_nacional']}/api"
     return await _forward_request(base, path, request)

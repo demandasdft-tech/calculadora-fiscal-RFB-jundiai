@@ -359,6 +359,7 @@
       <span id="db-version" class="muted"></span>
       <button class="btn-secondary btn-sm" onclick="refreshStatus()">Atualizar Status</button>
       <button class="btn-secondary btn-sm" onclick="restartEngines()">Reiniciar Motores</button>
+      <button class="btn-danger btn-sm" onclick="shutdownHub()">Encerrar Hub</button>
     </div>
   </div>
 
@@ -422,7 +423,6 @@
           </div>
         </div>
 
-        <!-- Raio-X na Aba 1 -->
         <div id="dan-rayx" class="hidden"></div>
       </div>
     </div>
@@ -697,7 +697,6 @@
             </div>
           </div>
 
-          <!-- Campos específicos quando tpDoc = 91 (NFS-e /nao-assistido) -->
           <div id="sim-nfse-fields" class="hidden" style="margin-top:8px; padding:10px; background:#f8fafc; border:1px solid var(--border); border-radius:8px;">
             <div class="muted" style="margin-bottom:4px;"><strong>Configuração NFS-e no Simples Nacional</strong> (usa endpoint unificado <code>/nao-assistido</code>)</div>
             <div class="grid-4">
@@ -1092,9 +1091,12 @@
         document.getElementById('sw-dan').href = eng.danfse.swagger_url;
 
         const ver = eng.regime_regular.details;
-        if (ver && typeof ver === 'object') {
+        const appVer = data.versao_app || (ver && ver.versaoApp) || '';
+        const dbVer = data.versao_db || (ver && ver.versaoDb) || '';
+        const dbDt = data.data_versao_db || (ver && ver.dataVersaoDb) || '';
+        if (appVer || dbVer) {
           document.getElementById('db-version').textContent =
-            `App ${ver.versaoApp || ''} | Base ${ver.versaoDb || ''} (${ver.dataVersaoDb || ''})`;
+            `App ${appVer} | Base ${dbVer} (${dbDt})`;
         }
       } catch (e) { console.error(e); }
     }
@@ -1102,6 +1104,75 @@
     async function restartEngines() {
       await fetch('/api/engines/restart', { method: 'POST' });
       setTimeout(refreshStatus, 1000);
+    }
+
+    async function shutdownHub() {
+      if (!confirm('Deseja encerrar o Hub e desligar os 3 motores da RFB?')) return;
+      try {
+        await fetch('/api/shutdown', { method: 'POST' });
+        document.body.innerHTML = '<div style="padding:40px;font-family:sans-serif;text-align:center;"><h2>Hub e motores da RFB encerrados com segurança.</h2><p>Você já pode fechar esta aba.</p></div>';
+      } catch (e) { console.error(e); }
+    }
+
+    /* ================= FORMATADOR AMIGÁVEL DE ERROS ================= */
+    function formatPointer(ptr) {
+      if (!ptr) return '';
+      const m = ptr.match(/^#\/itens\/(\d+)(?:\/(.+))?$/);
+      if (m) {
+        const idx = parseInt(m[1], 10) + 1;
+        const campo = m[2] ? ` → Campo: <code>${m[2]}</code>` : '';
+        return `Localização: <strong>Item #${idx}</strong>${campo}`;
+      }
+      const mTop = ptr.match(/^#\/(.+)$/);
+      if (mTop) {
+        return `Localização: Campo <code>${mTop[1]}</code>`;
+      }
+      return `Localização: <code>${ptr}</code>`;
+    }
+
+    function renderErrosHtml(erros, apiTipo, uidPrefix) {
+      if (!erros || !erros.length) return '';
+      return erros.map((e, idx) => {
+        if (typeof e === 'string') {
+          return `<div class="alert show err">${e}</div>`;
+        }
+        const code = e.code || e.codigo || '';
+        const title = e.title || e.titulo || 'Inconsistência encontrada';
+        const detail = e.detail || e.mensagem || e.descricao || '';
+        const ptrHtml = formatPointer(e.pointer);
+        const boxId = `${uidPrefix}-${idx}-${Date.now()}`;
+        return `
+          <div class="alert show err" style="margin-top:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+              <div>
+                ${code ? `<span class="pill err" style="border:1px solid #f87171; margin-right:6px;">${code}</span>` : ''}
+                <strong>${title}</strong>
+              </div>
+              ${code ? `<button type="button" class="btn-secondary btn-sm" onclick="buscarDetalheErro('${apiTipo}','${code}','${boxId}')">Ver Orientação Oficial</button>` : ''}
+            </div>
+            ${detail ? `<div style="margin-top:5px;">${detail}</div>` : ''}
+            ${ptrHtml ? `<div style="margin-top:4px; font-size:0.8rem; opacity:0.9;">${ptrHtml}</div>` : ''}
+            <div id="${boxId}" class="hidden" style="margin-top:6px; padding:7px 9px; background:#fff; color:#1e293b; border:1px solid #fecaca; border-radius:5px; font-size:0.82rem;"></div>
+          </div>`;
+      }).join('');
+    }
+
+    async function buscarDetalheErro(apiTipo, code, targetId) {
+      const box = document.getElementById(targetId);
+      if (!box) return;
+      box.classList.remove('hidden');
+      box.textContent = 'Consultando orientação na base da RFB...';
+      const url = apiTipo === 'simples'
+        ? `/api/proxy/simples/calculadora/observabilidade/simples-nacional/erros?codigo=${encodeURIComponent(code)}`
+        : `/api/proxy/regime-regular/observabilidade/erros?codigo=${encodeURIComponent(code)}`;
+      const res = await fetch(url);
+      const text = await res.text();
+      try {
+        const j = JSON.parse(text);
+        box.innerHTML = `<strong>${j.codigo || code} — ${j.titulo || ''}</strong><br/>${j.descricao || j.detail || text}`;
+      } catch {
+        box.textContent = text;
+      }
     }
 
     /* ================= RENDERIZADOR RAIO-X COMPLETO DO XML ================= */
@@ -1329,67 +1400,6 @@
       if (lastDanfseUrl) { URL.revokeObjectURL(lastDanfseUrl); lastDanfseUrl = null; }
       clearAlert('dan-alert');
       renderRayX('dan-rayx', null);
-    }
-
-    /* ================= FORMATADOR AMIGÁVEL DE ERROS ================= */
-    function formatPointer(ptr) {
-      if (!ptr) return '';
-      const m = ptr.match(/^#\/itens\/(\d+)(?:\/(.+))?$/);
-      if (m) {
-        const idx = parseInt(m[1], 10) + 1;
-        const campo = m[2] ? ` → Campo: <code>${m[2]}</code>` : '';
-        return `Localização: <strong>Item #${idx}</strong>${campo}`;
-      }
-      const mTop = ptr.match(/^#\/(.+)$/);
-      if (mTop) {
-        return `Localização: Campo <code>${mTop[1]}</code>`;
-      }
-      return `Localização: <code>${ptr}</code>`;
-    }
-
-    function renderErrosHtml(erros, apiTipo, uidPrefix) {
-      if (!erros || !erros.length) return '';
-      return erros.map((e, idx) => {
-        if (typeof e === 'string') {
-          return `<div class="alert show err">${e}</div>`;
-        }
-        const code = e.code || e.codigo || '';
-        const title = e.title || e.titulo || 'Inconsistência encontrada';
-        const detail = e.detail || e.mensagem || e.descricao || '';
-        const ptrHtml = formatPointer(e.pointer);
-        const boxId = `${uidPrefix}-${idx}-${Date.now()}`;
-        return `
-          <div class="alert show err" style="margin-top:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
-              <div>
-                ${code ? `<span class="pill err" style="border:1px solid #f87171; margin-right:6px;">${code}</span>` : ''}
-                <strong>${title}</strong>
-              </div>
-              ${code ? `<button type="button" class="btn-secondary btn-sm" onclick="buscarDetalheErro('${apiTipo}','${code}','${boxId}')">Ver Orientação Oficial</button>` : ''}
-            </div>
-            ${detail ? `<div style="margin-top:5px;">${detail}</div>` : ''}
-            ${ptrHtml ? `<div style="margin-top:4px; font-size:0.8rem; opacity:0.9;">${ptrHtml}</div>` : ''}
-            <div id="${boxId}" class="hidden" style="margin-top:6px; padding:7px 9px; background:#fff; color:#1e293b; border:1px solid #fecaca; border-radius:5px; font-size:0.82rem;"></div>
-          </div>`;
-      }).join('');
-    }
-
-    async function buscarDetalheErro(apiTipo, code, targetId) {
-      const box = document.getElementById(targetId);
-      if (!box) return;
-      box.classList.remove('hidden');
-      box.textContent = 'Consultando orientação na base da RFB...';
-      const url = apiTipo === 'simples'
-        ? `/api/proxy/simples/calculadora/observabilidade/simples-nacional/erros?codigo=${encodeURIComponent(code)}`
-        : `/api/proxy/regime-regular/observabilidade/erros?codigo=${encodeURIComponent(code)}`;
-      const res = await fetch(url);
-      const text = await res.text();
-      try {
-        const j = JSON.parse(text);
-        box.innerHTML = `<strong>${j.codigo || code} — ${j.titulo || ''}</strong><br/>${j.descricao || j.detail || text}`;
-      } catch {
-        box.textContent = text;
-      }
     }
 
     /* ================= ABA 2: REGIME REGULAR ================= */
@@ -1881,6 +1891,13 @@
     }
 
     /* ================= ABA 3: SIMPLES NACIONAL ================= */
+    function toggleSimplesNfseFields() {
+      const isNfse = document.getElementById('sim-calc-tpdoc').value === '91';
+      document.getElementById('sim-nfse-fields').classList.toggle('hidden', !isNfse);
+      document.getElementById('sim-crt-wrap').classList.toggle('hidden', isNfse);
+      document.getElementById('sim-reg-wrap').classList.toggle('hidden', isNfse);
+    }
+
     function addSimItem(item = null) {
       const idx = simItems.length;
       simItems.push(item || {
@@ -1924,13 +1941,6 @@
           </div>`;
         box.appendChild(div);
       });
-    }
-
-    function toggleSimplesNfseFields() {
-      const isNfse = document.getElementById('sim-calc-tpdoc').value === '91';
-      document.getElementById('sim-nfse-fields').classList.toggle('hidden', !isNfse);
-      document.getElementById('sim-crt-wrap').classList.toggle('hidden', isNfse);
-      document.getElementById('sim-reg-wrap').classList.toggle('hidden', isNfse);
     }
 
     function buildSimPayload() {
@@ -2280,6 +2290,8 @@
       document.getElementById('log-out').textContent = data.log || '(vazio)';
     }
 
+    toggleSimplesNfseFields();
+    toggleBcnExtraFields();
     renderRegItems();
     renderSimItems();
     refreshStatus();

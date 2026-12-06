@@ -1,0 +1,255 @@
+name: Build Pacotes Offline Windows (PyInstaller + Embeddable)
+
+on:
+  workflow_dispatch:
+    inputs:
+      pacote:
+        description: "Qual pacote gerar (evita estourar cota de 500MB de artifacts)"
+        required: true
+        default: "pyinstaller"
+        type: choice
+        options:
+          - pyinstaller
+          - embeddable
+          - ambos
+      rfb_ref:
+        description: "Branch ou tag específica dos repositórios da RFB (vazio = padrão)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout do repositório do projeto
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "25"
+
+      - name: Clonar repositórios oficiais da RFB
+        shell: pwsh
+        run: |
+          $ref = "${{ github.event.inputs.rfb_ref }}"
+          New-Item -ItemType Directory -Force -Path vendor_repos | Out-Null
+          $repos = @(
+            "calculadora-rtc-regime-regular",
+            "calculadora-rtc-simples-nacional",
+            "calculadora-rtc-gerador-danfse"
+          )
+          foreach ($repo in $repos) {
+            if ([string]::IsNullOrWhiteSpace($ref)) {
+              git clone --depth 1 "https://github.com/ReceitaFederal/$repo.git" "vendor_repos/$repo"
+            } else {
+              git clone --depth 1 --branch $ref "https://github.com/ReceitaFederal/$repo.git" "vendor_repos/$repo"
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Configurar Go (conforme go.mod do DANFSe)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: "vendor_repos/calculadora-rtc-gerador-danfse/go.mod"
+
+      - name: Configurar Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Preparar pastas base (common)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path common\engines, common\calculadora\db, common\logs | Out-Null
+
+      - name: Gerar banco SQLite via Flyway e compilar Regime Regular
+        shell: pwsh
+        run: |
+          Push-Location vendor_repos\calculadora-rtc-regime-regular
+          New-Item -ItemType Directory -Force -Path calculadora\db | Out-Null
+          .\mvnw.cmd flyway:migrate "-Dflyway.configFiles=./flyway/flyway-pro.conf" --batch-mode --errors
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "calculadora\db\calculadora-pro.db" "..\..\common\calculadora\db\calculadora-pro.db" -Force
+
+          .\mvnw.cmd clean package -DskipTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $jar = Get-ChildItem -Path target -Filter "*.jar" | Where-Object { $_.Name -notlike "*.original" } | Select-Object -First 1
+          Copy-Item $jar.FullName "..\..\common\engines\api-regime-geral.jar" -Force
+          Pop-Location
+
+      - name: Compilar Simples Nacional
+        shell: pwsh
+        run: |
+          Push-Location vendor_repos\calculadora-rtc-simples-nacional
+          .\mvnw.cmd clean package -DskipTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $jar = Get-ChildItem -Path target -Filter "*.jar" | Where-Object { $_.Name -notlike "*.original" } | Select-Object -First 1
+          Copy-Item $jar.FullName "..\..\common\engines\api-simples-nacional.jar" -Force
+          Pop-Location
+
+      - name: Compilar Gerador DANFSe (danfse.exe com suporte a SERVER_HOST)
+        shell: pwsh
+        run: |
+          Push-Location vendor_repos\calculadora-rtc-gerador-danfse
+          $mainGo = Get-Content "cmd\danfse\main.go" -Raw
+          $patched = $mainGo -replace 'Addr:\s*":"\s*\+\s*port,', 'Addr:              os.Getenv("SERVER_HOST") + ":" + port,'
+          if ($patched -eq $mainGo) {
+            Write-Warning "Linha Addr não substituída no main.go; compilando original."
+          } else {
+            Set-Content -Path "cmd\danfse\main.go" -Value $patched -Encoding UTF8
+            Write-Host "Patch SERVER_HOST aplicado em cmd/danfse/main.go"
+          }
+          $env:CGO_ENABLED = "0"
+          $env:GOOS = "windows"
+          $env:GOARCH = "amd64"
+          go build -o "..\..\common\engines\danfse.exe" ./cmd/danfse
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Baixar JRE 25 portátil oficial para Windows x64
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://api.adoptium.net/v3/binary/latest/25/ga/windows/x64/jre/hotspot/normal/eclipse" -OutFile "jre-win.zip"
+          Expand-Archive -Path "jre-win.zip" -DestinationPath "jre-extract" -Force
+          $jreFolder = Get-ChildItem -Path "jre-extract" -Directory | Select-Object -First 1
+          Move-Item -Path $jreFolder.FullName -Destination "common\jre-win"
+          if (-not (Test-Path "common\jre-win\bin\java.exe")) {
+            throw "java.exe não encontrado na JRE baixada!"
+          }
+
+      - name: Gerar scripts auxiliares Zero-Admin em common
+        shell: pwsh
+        run: |
+          @'
+          @echo off
+          powershell -NoProfile -Command "try { Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18000/api/shutdown' | Out-Null; Write-Host 'Hub encerrado.' } catch { Write-Host 'Hub nao estava ativo.' }"
+          '@ | Set-Content -Path "common\Parar_Hub.bat" -Encoding ASCII
+
+          @'
+          $dest = Join-Path $env:LOCALAPPDATA "FiscalJundiai"
+          Write-Host "Desbloqueando arquivos e instalando em: $dest"
+          Get-ChildItem -Path $PSScriptRoot -Recurse | Unblock-File -ErrorAction SilentlyContinue
+          if (Test-Path $dest) { Remove-Item -Path $dest -Recurse -Force }
+          Copy-Item -Path $PSScriptRoot -Destination $dest -Recurse -Force
+          $exe = Join-Path $dest "CalculadoraFiscalJundiai.exe"
+          $bat = Join-Path $dest "Iniciar_Calculadora.bat"
+          $target = if (Test-Path $exe) { $exe } else { $bat }
+          $wsh = New-Object -ComObject WScript.Shell
+          $lnk = $wsh.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Calculadora Fiscal Jundiai.lnk"))
+          $lnk.TargetPath = $target
+          $lnk.WorkingDirectory = $dest
+          $lnk.Save()
+          Write-Host "Instalacao concluida sem senha de administrador! Atalho criado na Area de Trabalho."
+          '@ | Set-Content -Path "common\Instalar_Sem_Admin.ps1" -Encoding UTF8
+
+          @'
+          INSTALACAO SEM SENHA DE ADMINISTRADOR (WINDOWS CORPORATIVO)
+          1. Extraia este .zip em uma pasta sua (ex.: Documentos ou Downloads).
+          2. Clique com o botao direito em Instalar_Sem_Admin.ps1 -> "Executar com o PowerShell"
+             (ou rode: Get-ChildItem -Recurse | Unblock-File e copie para %LOCALAPPDATA%\FiscalJundiai).
+          3. Use o atalho "Calculadora Fiscal Jundiai" criado na Area de Trabalho.
+          4. Para usar apenas como Hub REST (ex.: NFSE Auditor Suite), execute Iniciar_Hub_Backend.bat.
+          5. Para encerrar em modo headless, execute Parar_Hub.bat ou clique em "Encerrar Hub" no navegador.
+          '@ | Set-Content -Path "common\LEIAME_AUDITOR.txt" -Encoding UTF8
+
+      - name: Pacote 1 - Build PyInstaller (--onedir --windowed)
+        if: github.event.inputs.pacote == 'pyinstaller' || github.event.inputs.pacote == 'ambos' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push'
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --clean --onedir --windowed `
+            --name "CalculadoraFiscalJundiai" `
+            --add-data "app\templates;app\templates" `
+            --collect-all uvicorn `
+            --collect-all fastapi `
+            --collect-all starlette `
+            --collect-all httpx `
+            --collect-all anyio `
+            --hidden-import multipart `
+            --hidden-import tkinter `
+            app\main.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path stage-pyinstaller | Out-Null
+          Copy-Item -Path "common\*" -Destination "stage-pyinstaller\" -Recurse -Force
+          Copy-Item -Path "dist\CalculadoraFiscalJundiai\*" -Destination "stage-pyinstaller\" -Recurse -Force
+
+          @'
+          @echo off
+          cd /d "%~dp0"
+          start "" "%~dp0CalculadoraFiscalJundiai.exe" --headless
+          '@ | Set-Content -Path "stage-pyinstaller\Iniciar_Hub_Backend.bat" -Encoding ASCII
+
+          Compress-Archive -Path "stage-pyinstaller\*" -DestinationPath "CalculadoraFiscal-RFB-Jundiai-PyInstaller.zip" -Force
+
+      - name: Pacote 2 - Build Python 3.13 Embeddable (Anti-Antivírus PSF)
+        if: github.event.inputs.pacote == 'embeddable' || github.event.inputs.pacote == 'ambos' || startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $pyVer = python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')"
+          $embedUrl = "https://www.python.org/ftp/python/$pyVer/python-$pyVer-embed-amd64.zip"
+          Write-Host "Baixando Python Embeddable oficial: $embedUrl"
+          Invoke-WebRequest -Uri $embedUrl -OutFile "python-embed.zip"
+
+          New-Item -ItemType Directory -Force -Path stage-embed\python-win, stage-embed\python-win\Lib\site-packages, stage-embed\app | Out-Null
+          Copy-Item -Path "common\*" -Destination "stage-embed\" -Recurse -Force
+          Copy-Item -Path "app\*" -Destination "stage-embed\app\" -Recurse -Force
+          Expand-Archive -Path "python-embed.zip" -DestinationPath "stage-embed\python-win" -Force
+
+          pip install --no-cache-dir --target "stage-embed\python-win\Lib\site-packages" -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $pthFile = Get-ChildItem -Path "stage-embed\python-win" -Filter "python*._pth" | Select-Object -First 1
+          $pthContent = Get-Content $pthFile.FullName
+          $pthContent = $pthContent -replace '#import site', 'import site'
+          Set-Content -Path $pthFile.FullName -Value $pthContent -Encoding ASCII
+          Add-Content -Path $pthFile.FullName -Value ".." -Encoding ASCII
+          Add-Content -Path $pthFile.FullName -Value "Lib\site-packages" -Encoding ASCII
+
+          @'
+          @echo off
+          cd /d "%~dp0"
+          start "" "%~dp0python-win\pythonw.exe" -m app.main --headless --open-browser
+          '@ | Set-Content -Path "stage-embed\Iniciar_Calculadora.bat" -Encoding ASCII
+
+          @'
+          @echo off
+          cd /d "%~dp0"
+          start "" "%~dp0python-win\pythonw.exe" -m app.main --headless
+          '@ | Set-Content -Path "stage-embed\Iniciar_Hub_Backend.bat" -Encoding ASCII
+
+          Compress-Archive -Path "stage-embed\*" -DestinationPath "CalculadoraFiscal-RFB-Jundiai-Embeddable.zip" -Force
+
+      - name: Publicar Artefato PyInstaller
+        if: hashFiles('CalculadoraFiscal-RFB-Jundiai-PyInstaller.zip') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: CalculadoraFiscal-RFB-Jundiai-PyInstaller
+          path: CalculadoraFiscal-RFB-Jundiai-PyInstaller.zip
+          retention-days: 5
+
+      - name: Publicar Artefato Python Embeddable
+        if: hashFiles('CalculadoraFiscal-RFB-Jundiai-Embeddable.zip') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: CalculadoraFiscal-RFB-Jundiai-Embeddable
+          path: CalculadoraFiscal-RFB-Jundiai-Embeddable.zip
+          retention-days: 5
+
+      - name: Publicar Release no GitHub (quando disparado por tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            CalculadoraFiscal-RFB-Jundiai-PyInstaller.zip
+            CalculadoraFiscal-RFB-Jundiai-Embeddable.zip

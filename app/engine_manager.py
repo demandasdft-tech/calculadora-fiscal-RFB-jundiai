@@ -17,14 +17,15 @@ def get_runtime_root() -> Path:
 
 
 def get_bundle_dir() -> Path:
-    """Pasta onde ficam os templates empacotados (suporta PyInstaller e dev)."""
+    """Pasta onde ficam os templates empacotados (suporta PyInstaller, Embeddable e dev)."""
     if getattr(sys, "frozen", False):
         return Path(getattr(sys, "_MEIPASS", get_runtime_root()))
     return Path(__file__).resolve().parent.parent
 
 
 class EngineManager:
-    def __init__(self):
+    def __init__(self, bind_host: str = "127.0.0.1"):
+        self.bind_host = bind_host
         self.runtime_root = get_runtime_root()
         self.bundle_dir = get_bundle_dir()
         self.engines_dir = self.runtime_root / "engines"
@@ -64,15 +65,9 @@ class EngineManager:
         return Path(matches[0]) if matches else None
 
     def _find_danfse_bin(self) -> Optional[Path]:
-        if os.name == "nt":
-            candidate = self.engines_dir / "danfse.exe"
-            if candidate.exists():
-                return candidate
-        else:
-            candidate = self.engines_dir / "danfse"
-            if candidate.exists():
-                return candidate
-        return None
+        name = "danfse.exe" if os.name == "nt" else "danfse"
+        candidate = self.engines_dir / name
+        return candidate if candidate.exists() else None
 
     def _creation_flags(self) -> int:
         if os.name == "nt":
@@ -117,6 +112,7 @@ class EngineManager:
                     "-Xms128m",
                     "-Xmx512m",
                     "-Dspring.profiles.active=offline",
+                    f"-Dserver.address={self.bind_host}",
                     f"-Dserver.port={self.ports[key]}",
                     "-jar",
                     str(jar_path),
@@ -139,6 +135,7 @@ class EngineManager:
 
                 env = os.environ.copy()
                 env["SERVER_PORT"] = str(self.ports["danfse"])
+                env["SERVER_HOST"] = self.bind_host
                 self.processes[key] = subprocess.Popen(
                     [str(bin_path)],
                     cwd=str(self.runtime_root),
@@ -201,12 +198,7 @@ class EngineManager:
             "danfse": f"http://127.0.0.1:{self.ports['danfse']}/api/swagger-ui/index.html",
         }
 
-        result: Dict[str, Any] = {
-            "db_exists": self.db_file.exists(),
-            "db_path": str(self.db_file),
-            "engines": {},
-        }
-
+        engines_info: Dict[str, Any] = {}
         async with httpx.AsyncClient(timeout=2.0) as client:
             for key, url in checks.items():
                 proc = self.processes.get(key)
@@ -229,7 +221,7 @@ class EngineManager:
                 elif proc is not None and proc.poll() is not None and not err:
                     err = f"Processo encerrou (código {proc.returncode}). Veja os logs."
 
-                result["engines"][key] = {
+                engines_info[key] = {
                     "running": running,
                     "ready": ready,
                     "port": self.ports[key],
@@ -238,7 +230,25 @@ class EngineManager:
                     "details": details,
                 }
 
-        return result
+        db_exists = self.db_file.exists()
+        ver_meta = engines_info["regime_regular"].get("details")
+        if not isinstance(ver_meta, dict):
+            ver_meta = engines_info["simples_nacional"].get("details")
+        if not isinstance(ver_meta, dict):
+            ver_meta = {}
+
+        hub_ready = db_exists and all(e["ready"] for e in engines_info.values())
+
+        return {
+            "hub_ready": hub_ready,
+            "versao_hub": "0.3.0",
+            "versao_app": ver_meta.get("versaoApp"),
+            "versao_db": ver_meta.get("versaoDb"),
+            "data_versao_db": ver_meta.get("dataVersaoDb"),
+            "db_exists": db_exists,
+            "db_path": str(self.db_file),
+            "engines": engines_info,
+        }
 
     def read_log(self, key: str, max_lines: int = 120) -> str:
         if key not in self.ports:

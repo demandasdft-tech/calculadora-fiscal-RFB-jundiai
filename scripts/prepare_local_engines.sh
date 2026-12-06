@@ -39,6 +39,7 @@ cp -f "$SIM_JAR" "$ENGINES_DIR/api-simples-nacional.jar"
 
 echo "=== 4/4 Compilando Gerador DANFSe (Go) ==="
 cd "$VENDOR_DIR/calculadora-rtc-gerador-danfse"
+python3 -c 'from pathlib import Path; p=Path("cmd/danfse/main.go"); t=p.read_text(); p.write_text(t.replace("Addr:              \":\" + port,", "Addr:              os.Getenv(\"SERVER_HOST\") + \":\" + port,"))'
 CGO_ENABLED=0 go build -o "$ENGINES_DIR/danfse" ./cmd/danfse
 
 echo "=== Concluído! Arquivos prontos em engines/ e calculadora/db/ ==="

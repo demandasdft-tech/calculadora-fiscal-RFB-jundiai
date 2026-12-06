@@ -47,18 +47,152 @@ def _to_float(val: str, default: float = 0.0) -> float:
         return default
 
 
+def _ensure_iso_tz(dh: str) -> str:
+    val = (dh or "").strip()
+    if not val:
+        return "2026-06-15T10:00:00-03:00"
+    if len(val) == 10:
+        return f"{val}T10:00:00-03:00"
+    if len(val) == 16:
+        return f"{val}:00-03:00"
+    if len(val) == 19:
+        return f"{val}-03:00"
+    return val
+
+
+def _build_suggested_payloads(parsed: Dict[str, Any]) -> Dict[str, Any]:
+    dh = _ensure_iso_tz(parsed.get("dhFatoGerador", ""))
+    data_ymd = dh[:10]
+    tp_doc = str(parsed.get("tpDoc", "55"))
+    mun = int(parsed.get("municipio", 3525904))
+    uf = str(parsed.get("uf", "SP"))
+    itens = parsed.get("itens") or []
+    bu = parsed.get("baseUnificadaSugestao") or {}
+
+    reg_itens = []
+    for idx, it in enumerate(itens, start=1):
+        obj = {
+            "numero": idx,
+            "cst": str(it.get("cst") or "000"),
+            "cClassTrib": str(it.get("cClassTrib") or "000001"),
+            "baseCalculo": round(float(it.get("baseCalculo") or 0.0), 2),
+        }
+        if it.get("tipo") == "servico" and it.get("nbs"):
+            obj["nbs"] = str(it["nbs"])
+        elif it.get("ncm"):
+            obj["ncm"] = str(it["ncm"])
+        reg_itens.append(obj)
+
+    regime_regular = {
+        "id": "xml-importado",
+        "versao": "1.0.0",
+        "dhFatoGerador": dh,
+        "municipio": mun,
+        "uf": uf,
+        "tpDoc": int(tp_doc) if tp_doc.isdigit() else 55,
+        "itens": reg_itens,
+    }
+
+    base_unificada_merc = {
+        "anoFatoGerador": int(bu.get("ano") or 2026),
+        "tipoDocumento": int(bu.get("tpDoc") or 55) if str(bu.get("tpDoc") or "55") in ("55", "65") else 55,
+        "natureza": bu.get("natureza") or "bem",
+        "vProd": round(float(bu.get("vProd") or 0.0), 2),
+        "vDesc": round(float(bu.get("vDesc") or 0.0), 2),
+        "vFrete": round(float(bu.get("vFrete") or 0.0), 2),
+        "vOutro": round(float(bu.get("vOutro") or 0.0), 2),
+        "vICMS": round(float(bu.get("vICMS") or 0.0), 2),
+        "vPIS": round(float(bu.get("vPIS") or 0.0), 2),
+        "vCOFINS": round(float(bu.get("vCOFINS") or 0.0), 2),
+        "vISSQN": round(float(bu.get("vISSQN") or 0.0), 2),
+    }
+
+    op_simp = int(parsed.get("opSimpNac") or bu.get("opSimpNac") or 1)
+    base_unificada_nfse: Dict[str, Any] = {
+        "anoFatoGerador": int(bu.get("ano") or 2026),
+        "opSimpNac": op_simp,
+        "situacao": "comum",
+        "vServ": round(float(bu.get("vProd") or 0.0), 2),
+        "vDescIncond": round(float(bu.get("vDesc") or 0.0), 2),
+        "vISSQN": round(float(bu.get("vISSQN") or 0.0), 2),
+        "vPIS": round(float(bu.get("vPIS") or 0.0), 2),
+        "vCOFINS": round(float(bu.get("vCOFINS") or 0.0), 2),
+    }
+    if op_simp in (2, 3):
+        base_unificada_nfse["regApIBSCBSSN"] = int(parsed.get("regApIBSCBSSN") or 1)
+
+    simples_nfse = {
+        "id": "xml-simples-nfse",
+        "versao": "1.0.0",
+        "data": data_ymd,
+        "tpDoc": "91",
+        "opSimpNac": str(parsed.get("opSimpNac") or "3"),
+        "regApIBSCBSSN": str(parsed.get("regApIBSCBSSN") or "1"),
+        "regApTribSN": str(parsed.get("regApTribSN") or "1"),
+        "aliquotasEfetivas": None,
+        "itens": [
+            {
+                "numero": idx,
+                "cAtivSN": it.get("cAtivSN") or None,
+                "cClassTrib": str(it.get("cClassTrib") or "000001"),
+                "nbs": it.get("nbs") or None,
+                "ncm": it.get("ncm") or None,
+                "baseCalculo": f"{float(it.get('baseCalculo') or 0.0):.2f}",
+                "valorImpostoSeletivo": "0.00",
+                "tribISSQN": str(parsed.get("tribISSQN") or "1"),
+                "tpRetISSQN": str(parsed.get("tpRetISSQN") or "1"),
+            }
+            for idx, it in enumerate(itens, start=1)
+        ],
+    }
+
+    simples_crt = {
+        "id": "xml-simples-crt",
+        "versao": "1.0.0",
+        "data": data_ymd,
+        "tpDoc": tp_doc if tp_doc != "91" else "55",
+        "CRT": str(parsed.get("CRT") or "1"),
+        "itens": [
+            {
+                "numero": idx,
+                "cAtivSN": it.get("cAtivSN") or None,
+                "cClassTrib": str(it.get("cClassTrib") or "000001"),
+                "nbs": it.get("nbs") or None,
+                "ncm": it.get("ncm") or None,
+                "baseCalculo": f"{float(it.get('baseCalculo') or 0.0):.2f}",
+                "valorImpostoSeletivo": "0.00",
+                "pIBSSN": None,
+                "pCBSSN": None,
+            }
+            for idx, it in enumerate(itens, start=1)
+        ],
+    }
+
+    return {
+        "regimeRegular": regime_regular,
+        "baseUnificadaMercadorias": base_unificada_merc,
+        "baseUnificadaNfse": base_unificada_nfse,
+        "simplesNacionalNfse": simples_nfse,
+        "simplesNacionalCrt": simples_crt,
+    }
+
+
 def parse_fiscal_xml(xml_bytes: bytes) -> Dict[str, Any]:
     root = ET.fromstring(xml_bytes)
     root_name = _local(root.tag)
 
     inf_nfe = _find_first(root, "infNFe")
     if inf_nfe is not None:
-        return _parse_nfe(root, inf_nfe)
+        res = _parse_nfe(root, inf_nfe)
+        res["payloadsSugeridos"] = _build_suggested_payloads(res)
+        return res
 
     inf_nfse = _find_first(root, "infNFSe")
     dps = _find_first(root, "DPS") or _find_first(root, "infDPS")
     if inf_nfse is not None or dps is not None or "NFSe" in root_name or "DPS" in root_name:
-        return _parse_nfse(root, inf_nfse, dps)
+        res = _parse_nfse(root, inf_nfse, dps)
+        res["payloadsSugeridos"] = _build_suggested_payloads(res)
+        return res
 
     raise ValueError("XML não reconhecido como NF-e, NFC-e ou NFS-e Padrão Nacional.")
 
@@ -352,7 +486,6 @@ def _parse_nfse(root: ET.Element, inf_nfse: ET.Element | None, dps: ET.Element |
         "3": "3 - Retido pelo Intermediário",
     }
 
-    # Conferência matemática simples do ISSQN (quando tributável e com alíquota)
     iss_esperado = round(v_bc_iss * (p_aliq_iss / 100.0), 2) if (v_bc_iss > 0 and p_aliq_iss > 0) else 0.0
     diff_iss = round(v_issqn - iss_esperado, 2)
     conferencia_iss = None
@@ -364,7 +497,6 @@ def _parse_nfse(root: ET.Element, inf_nfse: ET.Element | None, dps: ET.Element |
             "bate": abs(diff_iss) <= 0.02,
         }
 
-    # Tributos Federais & Retenções
     cst_pc = _text(piscofins, ["CST"])
     v_bc_pc = _to_float(_text(piscofins, ["vBCPisCofins"]))
     p_pis = _to_float(_text(piscofins, ["pAliqPis"]))
