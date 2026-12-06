@@ -221,3 +221,17 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Artefatos locais de teste e motores RFB (gerados pelo build/Actions)
+engines/
+calculadora/
+jre-win/
+logs/
+dist/
+build/
+vendor_repos/
+*.spec
+*.db
+*.jar
+*.exe
+.venv/
