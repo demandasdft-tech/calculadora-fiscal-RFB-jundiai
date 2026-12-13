@@ -363,6 +363,11 @@
     </div>
   </div>
 
+  <div id="rfb-outdated-banner" class="hidden" style="background:#fef3c7; color:#92400e; border-bottom:1px solid #fcd34d; padding:8px 22px; font-size:0.86rem; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+    <span id="rfb-outdated-msg"></span>
+    <button class="btn-secondary btn-sm" onclick="document.getElementById('rfb-outdated-banner').classList.add('hidden')">Dispensar</button>
+  </div>
+
   <div class="container">
     <div class="tabs">
       <button class="tab-btn active" onclick="openTab('tab-danfse', this)">1. Gerador DANFSe &amp; Raio-X NFS-e</button>
@@ -370,6 +375,8 @@
       <button class="tab-btn" onclick="openTab('tab-simples', this)">3. Simples Nacional</button>
       <button class="tab-btn" onclick="openTab('tab-tabelas', this)">4. Tabelas Oficiais</button>
       <button class="tab-btn" onclick="openTab('tab-logs', this)">5. Logs &amp; Diagnóstico</button>
+      <button class="tab-btn" onclick="openTab('tab-config', this)">6. Parametrização IA &amp; Schemas</button>
+      <button class="tab-btn" onclick="openTab('tab-ia', this)" style="color:#0f766e;">7. Assistente Fiscal IA</button>
     </div>
 
     <!-- ================= ABA 1: DANFSE + RAIO-X ================= -->
@@ -410,6 +417,7 @@
             <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
               <button class="btn-primary" onclick="gerarDanfse()" data-help="dan_btn">Gerar PDF + Raio-X</button>
               <button class="btn-secondary" onclick="inspecionarXmlDanfse()">Ler Apenas Raio-X Fiscal</button>
+              <button class="btn-secondary" onclick="validarXmlNfseXsd()">Validar XSD NFS-e</button>
               <button class="btn-secondary" onclick="enviarXmlParaAuditoria('regime')">Enviar para Regime Regular</button>
               <button class="btn-secondary" onclick="enviarXmlParaAuditoria('simples')">Enviar para Simples Nacional</button>
               <a id="dan-download" class="btn-link btn-accent hidden" download="danfse.pdf">Baixar PDF</a>
@@ -868,7 +876,184 @@
         <pre id="log-out" class="out">Clique em um dos botões acima...</pre>
       </div>
     </div>
+
+    <!-- ================= ABA 6: PARAMETRIZAÇÃO IA & SCHEMAS ================= -->
+    <div id="tab-config" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Parametrização da IA (Google Gemini)</h2>
+          <p class="muted">Configure sua própria Chave API do Google AI Studio e escolha o modelo que será usado no futuro Assistente Fiscal.</p>
+
+          <label>Chave API do Gemini (<code>x-goog-api-key</code>):</label>
+          <input type="text" id="cfg-apikey" placeholder="Cole sua chave AIza... (salva apenas localmente no seu PC)" />
+          <div id="cfg-key-status" class="muted" style="margin-top:3px;"></div>
+
+          <div class="row" style="margin-top:6px;">
+            <div>
+              <label>Modelo Gemini Selecionado:</label>
+              <select id="cfg-model-select" onchange="document.getElementById('cfg-model').value=this.value">
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Rápido / Econômico)</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash (Flash mais recente)</option>
+                <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (Raciocínio avançado)</option>
+              </select>
+            </div>
+            <div>
+              <label>Ou digite o ID exato do modelo:</label>
+              <input type="text" id="cfg-model" value="gemini-3.5-flash-lite" />
+            </div>
+          </div>
+
+          <div class="row" style="margin-top:6px;">
+            <div>
+              <label>Nível de Raciocínio (Thinking):</label>
+              <select id="cfg-thinking">
+                <option value="minimal">minimal (Mais rápido)</option>
+                <option value="medium" selected>medium (Equilibrado - Recomendado)</option>
+                <option value="high">high (Análise complexa)</option>
+              </select>
+            </div>
+            <div>
+              <label>Privacidade / Sigilo Fiscal (Art. 198 CTN):</label>
+              <select id="cfg-mask">
+                <option value="true">Mascarar CNPJ/CPF/Nome reais antes de enviar ao Gemini</option>
+                <option value="false">Enviar dados originais (somente testes fictícios)</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="margin-top:14px; display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn-primary" onclick="salvarConfigIa()">Salvar Parametrização</button>
+            <button class="btn-secondary" onclick="carregarModelosGemini()">Listar Modelos da Minha Chave</button>
+            <button class="btn-accent" onclick="testarConexaoGemini()">Testar Conexão Gemini</button>
+          </div>
+          <div id="cfg-ia-alert" class="alert"></div>
+        </div>
+
+        <div class="card">
+          <h2>Atualizador Automático de Schemas XSD (NFS-e Nacional)</h2>
+          <p class="muted">Mantém os esquemas <code>v1.01</code> e <code>v1.02</code> (NT 009+) atualizados localmente para validar XMLs gerados e recebidos.</p>
+
+          <div class="row">
+            <div>
+              <label>Versão XSD padrão na validação:</label>
+              <select id="cfg-xsd-ver">
+                <option value="v1.02">v1.02 (NT 009 — Produção Atual)</option>
+                <option value="v1.01">v1.01 (NT 004/007 — Legado Paralelo)</option>
+              </select>
+            </div>
+            <div>
+              <label>Verificar atualização ao abrir:</label>
+              <select id="cfg-xsd-auto">
+                <option value="true">Sim (Automático com internet)</option>
+                <option value="false">Não (Somente manual)</option>
+              </select>
+            </div>
+          </div>
+
+          <label>URL oficial de busca ou link direto do <code>.zip</code> XSD:</label>
+          <input type="text" id="cfg-xsd-url" />
+
+          <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn-primary" onclick="atualizarSchemasAuto(false)">Verificar e Baixar XSDs Agora</button>
+            <button class="btn-secondary" onclick="atualizarSchemasAuto(true)">Forçar Reinstalação</button>
+          </div>
+
+          <hr style="border:none; border-top:1px solid var(--border); margin:14px 0;" />
+          <label>Alternativa Manual (caso o proxy bloqueie gov.br): subir <code>.zip</code> dos XSDs:</label>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="xsd-up-ver" style="max-width:120px;">
+              <option value="v1.02">v1.02</option>
+              <option value="v1.01">v1.01</option>
+            </select>
+            <input type="file" id="xsd-up-file" accept=".zip" style="max-width:280px;" />
+            <button class="btn-secondary btn-sm" onclick="uploadSchemaManual()">Instalar ZIP</button>
+          </div>
+
+          <div id="cfg-xsd-alert" class="alert"></div>
+          <div id="cfg-xsd-list" style="margin-top:10px;"></div>
+        </div>
+      </div>
+    </div>
+
   </div>
+
+    <!-- ================= ABA 7: ASSISTENTE FISCAL IA ================= -->
+    <div id="tab-ia" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <h2 style="margin:0;">Chat Agente Fiscal (Gemini + Motores RFB + XSD)</h2>
+            <button class="btn-danger btn-sm" onclick="limparChatIa()">Nova Conversa</button>
+          </div>
+          <p class="muted">Peça para gerar XMLs de teste (ex.: DPS NFS-e) ou anexe um XML para auditoria e comparação com a LC 214/2025.</p>
+
+          <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
+            <button class="btn-secondary btn-sm" onclick="usarPromptIa('exemplo_crt2')">Usar Modelo: Simples Nacional</button>
+            <button class="btn-secondary btn-sm" onclick="usarPromptIa('exemplo_reg')">Usar Modelo: Regime Regular</button>
+            <button class="btn-secondary btn-sm" onclick="usarPromptIa('auditar_xml')">Auditar XML Anexado</button>
+            <button class="btn-secondary btn-sm" onclick="toggleEl('ia-templates-panel')">Editar Modelos (Simples / Regular)</button>
+          </div>
+
+          <div id="ia-templates-panel" class="hidden" style="border:1px solid var(--border); border-radius:8px; background:#f8fafc; padding:12px; margin-bottom:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+              <strong style="font-size:0.88rem; color:var(--primary);">Modelos Dinâmicos de Prompt (salvos localmente)</strong>
+              <button class="btn-secondary btn-sm" onclick="toggleEl('ia-templates-panel')">Fechar</button>
+            </div>
+            <label>Modelo — Simples Nacional:</label>
+            <textarea id="cfg-tpl-simples" style="min-height:85px;"></textarea>
+            <label>Modelo — Regime Regular:</label>
+            <textarea id="cfg-tpl-regime" style="min-height:85px;"></textarea>
+            <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn-primary btn-sm" onclick="salvarModelosPrompt()">Salvar Modelos</button>
+              <button class="btn-secondary btn-sm" onclick="restaurarModelosPrompt()">Restaurar Padrões</button>
+            </div>
+            <div id="ia-tpl-alert" class="alert"></div>
+          </div>
+
+          <div id="ia-chat-box" style="border:1px solid var(--border); border-radius:8px; background:#f8fafc; padding:12px; height:380px; overflow:auto; margin-bottom:10px;">
+            <div class="muted">Configure sua chave na Aba 6 e envie sua solicitação abaixo.</div>
+          </div>
+
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+            <label style="margin:0;">Anexar XML (opcional):</label>
+            <input type="file" id="ia-xml-file" accept=".xml" style="max-width:260px;" />
+            <label style="margin:0;">XSD:</label>
+            <select id="ia-xsd-ver" style="max-width:95px;">
+              <option value="v1.02">v1.02</option>
+              <option value="v1.01">v1.01</option>
+            </select>
+            <label style="margin:0;">Formato:</label>
+            <select id="ia-xml-type" style="max-width:215px;">
+              <option value="NFSe">NFSe completa (ADN / DANFSe)</option>
+              <option value="DPS">DPS isolada (Emissor Sefin)</option>
+            </select>
+          </div>
+
+          <textarea id="ia-prompt" style="min-height:85px;" placeholder="Ex: Gere um XML de DPS válido (v1.02) para prestador do Simples Nacional com excesso de sublimite (CRT 2) em Jundiaí..."></textarea>
+          <div style="margin-top:8px; display:flex; gap:8px; align-items:center;">
+            <button id="ia-send-btn" class="btn-primary" onclick="enviarChatIa()">Enviar para o Assistente</button>
+            <span id="ia-loading" class="muted hidden">Agente consultando motores RFB e validando XSD...</span>
+          </div>
+          <div id="ia-alert" class="alert"></div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <h2 style="margin:0;">XML Gerado &amp; Validado pelo XSD</h2>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn-secondary btn-sm" onclick="copiarXmlIa()">Copiar XML</button>
+              <button class="btn-accent btn-sm" onclick="baixarXmlIa()">Baixar .xml</button>
+              <button class="btn-secondary btn-sm" onclick="enviarXmlIaParaDanfse()">Abrir na Aba 1 (DANFSe / Raio-X)</button>
+            </div>
+          </div>
+          <div id="ia-xsd-badge" style="margin-top:8px;"></div>
+          <pre id="ia-xml-out" class="out" style="max-height:400px;">Nenhum XML gerado ainda nesta conversa...</pre>
+
+          <h3 style="margin-top:12px;">Ferramentas RFB Acionadas pelo Agente</h3>
+          <div id="ia-tools-trace" class="muted">As chamadas reais ao SQLite, calculadoras e XSD aparecerão aqui.</div>
+        </div>
+      </div>
+    </div>
 
   <!-- MODAL DE AJUDA F1 -->
   <div id="help-modal" class="modal-backdrop" onclick="if(event.target===this) closeHelp()">
@@ -2289,6 +2474,364 @@
       const data = await res.json();
       document.getElementById('log-out').textContent = data.log || '(vazio)';
     }
+
+    /* ================= VALIDADOR XSD NA ABA 1 ================= */
+    async function validarXmlNfseXsd() {
+      clearAlert('dan-alert');
+      const fd = new FormData();
+      const fileInput = document.getElementById('dan-file');
+      const xmlText = document.getElementById('dan-xml').value;
+      if (fileInput.files.length > 0) fd.append('xml_file', fileInput.files[0]);
+      else if (xmlText.trim()) fd.append('xml_text', xmlText);
+      else {
+        setAlert('dan-alert', 'warn', 'Selecione ou cole um XML da NFS-e para validar contra o XSD.');
+        return;
+      }
+      const ver = document.getElementById('cfg-xsd-ver').value || 'v1.02';
+      const res = await fetch(`/api/schemas/validate?version=${encodeURIComponent(ver)}`, { method: 'POST', body: fd });
+      const data = await res.json();
+      if (data.valid) {
+        setAlert('dan-alert', 'ok', `XML VÁLIDO! Elemento <${data.root_element}> aprovado pelo schema oficial ${data.schema_file} (${data.version}).`);
+      } else {
+        const errs = (data.errors || []).slice(0, 6).map(e => `Linha ${e.line}: ${e.message}`).join(' | ');
+        setAlert('dan-alert', 'err', `XML INVÁLIDO no XSD (${data.version}): ${errs}`);
+      }
+    }
+
+    /* ================= ABA 6: CONFIG IA & SCHEMAS XSD ================= */
+    async function carregarConfigIa() {
+      try {
+        const res = await fetch('/api/config');
+        const c = await res.json();
+        document.getElementById('cfg-key-status').textContent = c.has_api_key
+          ? `Chave salva atualmente: ${c.api_key_masked}`
+          : 'Nenhuma chave API salva ainda.';
+        document.getElementById('cfg-model').value = c.gemini_model || 'gemini-3.5-flash-lite';
+        const sel = document.getElementById('cfg-model-select');
+        if ([...sel.options].some(o => o.value === c.gemini_model)) sel.value = c.gemini_model;
+        document.getElementById('cfg-thinking').value = c.thinking_level || 'medium';
+        document.getElementById('cfg-mask').value = String(c.mask_sensitive_data !== false);
+        document.getElementById('cfg-xsd-ver').value = c.xsd_default_version || 'v1.02';
+        document.getElementById('cfg-xsd-auto').value = String(c.xsd_auto_check !== false);
+        document.getElementById('cfg-xsd-url').value = c.xsd_source_url || '';
+        iaTemplates.simples = c.prompt_template_simples || '';
+        iaTemplates.regime = c.prompt_template_regime || '';
+        iaTemplates.defaultSimples = c.default_prompt_simples || '';
+        iaTemplates.defaultRegime = c.default_prompt_regime || '';
+        document.getElementById('cfg-tpl-simples').value = iaTemplates.simples;
+        document.getElementById('cfg-tpl-regime').value = iaTemplates.regime;
+
+        if (c.xsd_auto_check) {
+          atualizarSchemasAuto(false, true);
+        }
+      } catch (e) { console.error(e); }
+    }
+
+    async function salvarConfigIa() {
+      clearAlert('cfg-ia-alert');
+      const payload = {
+        gemini_api_key: document.getElementById('cfg-apikey').value.trim(),
+        gemini_model: document.getElementById('cfg-model').value.trim(),
+        thinking_level: document.getElementById('cfg-thinking').value,
+        mask_sensitive_data: document.getElementById('cfg-mask').value === 'true',
+        xsd_default_version: document.getElementById('cfg-xsd-ver').value,
+        xsd_auto_check: document.getElementById('cfg-xsd-auto').value === 'true',
+        xsd_source_url: document.getElementById('cfg-xsd-url').value.trim(),
+      };
+      const res = await fetch('/api/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      document.getElementById('cfg-apikey').value = '';
+      document.getElementById('cfg-key-status').textContent = data.has_api_key
+        ? `Chave salva atualmente: ${data.api_key_masked}`
+        : 'Nenhuma chave API salva.';
+      setAlert('cfg-ia-alert', res.ok ? 'ok' : 'err', res.ok ? 'Parametrização salva localmente!' : 'Erro ao salvar.');
+    }
+
+    async function carregarModelosGemini() {
+      clearAlert('cfg-ia-alert');
+      setAlert('cfg-ia-alert', 'info', 'Consultando modelos disponíveis na conta Google Gemini...');
+      const res = await fetch('/api/ia/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ api_key: document.getElementById('cfg-apikey').value.trim() })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAlert('cfg-ia-alert', 'err', data.erro || 'Erro ao listar modelos.');
+        return;
+      }
+      const sel = document.getElementById('cfg-model-select');
+      const curr = document.getElementById('cfg-model').value;
+      sel.innerHTML = (data.models || []).map(m =>
+        `<option value="${m.id}">${m.id} — ${m.displayName}</option>`
+      ).join('');
+      if ([...sel.options].some(o => o.value === curr)) sel.value = curr;
+      else if (sel.options.length) document.getElementById('cfg-model').value = sel.value;
+      setAlert('cfg-ia-alert', 'ok', `${(data.models || []).length} modelos Gemini carregados com sucesso!`);
+    }
+
+    async function testarConexaoGemini() {
+      clearAlert('cfg-ia-alert');
+      setAlert('cfg-ia-alert', 'info', 'Testando chamada ao modelo Gemini...');
+      const res = await fetch('/api/ia/test-connection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_key: document.getElementById('cfg-apikey').value.trim(),
+          model: document.getElementById('cfg-model').value.trim()
+        })
+      });
+      const data = await res.json();
+      setAlert('cfg-ia-alert', res.ok ? 'ok' : 'err',
+        res.ok ? `Sucesso (${data.model}): "${data.reply}"` : (data.erro || 'Falha no teste.'));
+    }
+
+    async function carregarStatusSchemas() {
+      const res = await fetch('/api/schemas/status');
+      const m = await res.json();
+      const vers = Object.values(m.versions || {});
+      if (!vers.length) {
+        document.getElementById('cfg-xsd-list').innerHTML = '<div class="alert show warn">Nenhum esquema XSD instalado ainda. Clique em "Verificar e Baixar XSDs Agora".</div>';
+        return;
+      }
+      document.getElementById('cfg-xsd-list').innerHTML = `
+        <table class="audit-tbl">
+          <thead><tr><th>Versão</th><th>Arquivos XSD</th><th>Atualizado em</th><th>Origem</th></tr></thead>
+          <tbody>${vers.map(v => `<tr>
+            <td><strong>${v.version}</strong></td>
+            <td>${v.xsd_count} arquivo(s) (${(v.root_candidates||[]).join(', ')})</td>
+            <td>${(v.updated_at || '').slice(0, 19).replace('T', ' ')}</td>
+            <td class="muted">${(v.source_url || '').slice(0, 55)}</td>
+          </tr>`).join('')}</tbody>
+        </table>`;
+    }
+
+    async function atualizarSchemasAuto(force, silent = false) {
+      if (!silent) setAlert('cfg-xsd-alert', 'info', 'Consultando portal oficial da NFS-e para baixar/atualizar XSDs...');
+      try {
+        const res = await fetch('/api/schemas/check-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: document.getElementById('cfg-xsd-url').value.trim(), force })
+        });
+        const data = await res.json();
+        await carregarStatusSchemas();
+        if (!res.ok) {
+          if (!silent) setAlert('cfg-xsd-alert', 'err', data.erro || 'Erro ao buscar XSDs.');
+          return;
+        }
+        if (!silent) {
+          const msg = `Atualizados: ${(data.updated||[]).join(', ') || 'nenhum'} | Já atuais: ${(data.unchanged||[]).join(', ') || 'nenhum'}`;
+          setAlert('cfg-xsd-alert', Object.keys(data.errors||{}).length ? 'warn' : 'ok', msg);
+        }
+      } catch (e) {
+        if (!silent) setAlert('cfg-xsd-alert', 'err', 'Erro: ' + e);
+      }
+    }
+
+    async function uploadSchemaManual() {
+      const fi = document.getElementById('xsd-up-file');
+      if (!fi.files.length) { setAlert('cfg-xsd-alert', 'warn', 'Selecione um arquivo .zip primeiro.'); return; }
+      const fd = new FormData();
+      fd.append('version', document.getElementById('xsd-up-ver').value);
+      fd.append('zip_file', fi.files[0]);
+      const res = await fetch('/api/schemas/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      await carregarStatusSchemas();
+      setAlert('cfg-xsd-alert', res.ok ? 'ok' : 'err', res.ok ? `XSD ${data.installed.version} instalado (${data.installed.xsd_count} arquivos)!` : (data.erro || 'Erro no upload.'));
+    }
+
+    async function checkRfbVersionBanner() {
+      try {
+        const res = await fetch('/api/version-check');
+        const d = await res.json();
+        if (d.outdated) {
+          const banner = document.getElementById('rfb-outdated-banner');
+          document.getElementById('rfb-outdated-msg').innerHTML =
+            `<strong>Nova versão disponível na Receita Federal!</strong> Local: App ${d.local_app} / Base ${d.local_db} (${d.local_db_date}) → Remota: App ${d.remote_app} / Base ${d.remote_db} (${d.remote_db_date}). Execute o GitHub Actions para atualizar o pacote.`;
+          banner.classList.remove('hidden');
+        }
+      } catch {}
+    }
+
+    /* ================= ABA 7: ASSISTENTE FISCAL IA ================= */
+    let iaHistory = [];
+    let iaLastXml = '';
+    let iaTemplates = {
+      simples: '',
+      regime: '',
+      defaultSimples: '',
+      defaultRegime: ''
+    };
+
+    function usarPromptIa(tipo) {
+      const box = document.getElementById('ia-prompt');
+      if (tipo === 'exemplo_crt2') {
+        box.value = document.getElementById('cfg-tpl-simples').value || iaTemplates.simples || iaTemplates.defaultSimples;
+      } else if (tipo === 'exemplo_reg') {
+        box.value = document.getElementById('cfg-tpl-regime').value || iaTemplates.regime || iaTemplates.defaultRegime;
+      } else if (tipo === 'auditar_xml') {
+        box.value = "Analise o XML anexado completo (ISSQN, retenções federais, NBS, cClassTrib e IBS/CBS), recalcule nos motores oficiais da RFB para o município de Jundiaí e aponte se há qualquer divergência ou inconsistência para fiscalização.";
+      }
+    }
+
+    async function salvarModelosPrompt() {
+      clearAlert('ia-tpl-alert');
+      const payload = {
+        prompt_template_simples: document.getElementById('cfg-tpl-simples').value.trim(),
+        prompt_template_regime: document.getElementById('cfg-tpl-regime').value.trim(),
+      };
+      const res = await fetch('/api/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+      });
+      const c = await res.json();
+      if (res.ok) {
+        iaTemplates.simples = c.prompt_template_simples;
+        iaTemplates.regime = c.prompt_template_regime;
+        document.getElementById('cfg-tpl-simples').value = c.prompt_template_simples;
+        document.getElementById('cfg-tpl-regime').value = c.prompt_template_regime;
+        setAlert('ia-tpl-alert', 'ok', 'Modelos do Simples Nacional e Regime Regular salvos!');
+      } else {
+        setAlert('ia-tpl-alert', 'err', 'Erro ao salvar modelos.');
+      }
+    }
+
+    async function restaurarModelosPrompt() {
+      document.getElementById('cfg-tpl-simples').value = iaTemplates.defaultSimples;
+      document.getElementById('cfg-tpl-regime').value = iaTemplates.defaultRegime;
+      await salvarModelosPrompt();
+    }
+
+    function renderChatBox() {
+      const box = document.getElementById('ia-chat-box');
+      if (!iaHistory.length) {
+        box.innerHTML = '<div class="muted">Configure sua chave na Aba 6 e envie sua solicitação abaixo.</div>';
+        return;
+      }
+      box.innerHTML = iaHistory.map(m => {
+        const isUser = m.role === 'user';
+        return `<div style="margin-bottom:10px; padding:9px 11px; border-radius:8px; background:${isUser ? '#dbeafe' : '#ffffff'}; border:1px solid ${isUser ? '#93c5fd' : '#d5dce4'};">
+          <strong style="color:${isUser ? '#1e3a8a' : '#0f766e'}; font-size:0.8rem;">${isUser ? 'Auditor Fiscal' : 'Assistente RFB (Gemini)'}</strong>
+          <div style="white-space:pre-wrap; font-size:0.87rem; margin-top:4px;">${m.text.replace(/</g,'&lt;').replace(/>/g,'&gt;')}</div>
+        </div>`;
+      }).join('');
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function limparChatIa() {
+      iaHistory = [];
+      iaLastXml = '';
+      document.getElementById('ia-xml-file').value = '';
+      document.getElementById('ia-prompt').value = '';
+      document.getElementById('ia-xml-out').textContent = 'Nenhum XML gerado ainda nesta conversa...';
+      document.getElementById('ia-xsd-badge').innerHTML = '';
+      document.getElementById('ia-tools-trace').textContent = 'As chamadas reais ao SQLite, calculadoras e XSD aparecerão aqui.';
+      clearAlert('ia-alert');
+      renderChatBox();
+    }
+
+    async function enviarChatIa() {
+      clearAlert('ia-alert');
+      const prompt = document.getElementById('ia-prompt').value.trim();
+      if (!prompt) { setAlert('ia-alert', 'warn', 'Digite uma instrução ou escolha um dos exemplos acima.'); return; }
+
+      const fd = new FormData();
+      fd.append('message', prompt);
+      fd.append('history', JSON.stringify(iaHistory));
+      fd.append('xsd_version', document.getElementById('ia-xsd-ver').value);
+      fd.append('output_xml_type', document.getElementById('ia-xml-type').value);
+      const fi = document.getElementById('ia-xml-file');
+      if (fi.files.length > 0) fd.append('xml_file', fi.files[0]);
+
+      document.getElementById('ia-send-btn').disabled = true;
+      document.getElementById('ia-loading').classList.remove('hidden');
+
+      try {
+        const res = await fetch('/api/ia/chat', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          setAlert('ia-alert', 'err', data.erro || 'Erro ao consultar o Assistente IA.');
+          return;
+        }
+        iaHistory.push({ role: 'user', text: prompt });
+        iaHistory.push({ role: 'model', text: data.reply || '(sem texto)' });
+        document.getElementById('ia-prompt').value = '';
+        renderChatBox();
+
+        if (data.generated_xml) {
+          iaLastXml = data.generated_xml;
+          document.getElementById('ia-xml-out').textContent = iaLastXml;
+        }
+        if (data.xsd_validation) {
+          const xv = data.xsd_validation;
+          document.getElementById('ia-xsd-badge').innerHTML = xv.valid
+            ? `<div class="alert show ok">XML VALIDADO 100% pelo schema <strong>${xv.schema_file}</strong> (${xv.version})</div>`
+            : `<div class="alert show err">Falha XSD (${xv.version}): ${(xv.errors||[]).map(e=>e.message).join(' | ')}</div>`;
+        }
+        const trace = data.tool_trace || [];
+        document.getElementById('ia-tools-trace').innerHTML = trace.length
+          ? `<table class="audit-tbl"><thead><tr><th>#</th><th>Ferramenta</th><th>Status</th></tr></thead><tbody>${trace.map((t,i)=>`<tr><td>${i+1}</td><td><code>${t.tool}</code></td><td>${t.ok ? 'OK' : 'Erro'}</td></tr>`).join('')}</tbody></table>`
+          : 'Nenhuma ferramenta externa precisou ser acionada.';
+      } catch (e) {
+        setAlert('ia-alert', 'err', 'Falha na comunicação: ' + e);
+      } finally {
+        document.getElementById('ia-send-btn').disabled = false;
+        document.getElementById('ia-loading').classList.add('hidden');
+      }
+    }
+
+    async function copiarXmlIa() {
+      if (!iaLastXml) {
+        setAlert('ia-alert', 'warn', 'Ainda não há XML gerado para copiar.');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(iaLastXml);
+        setAlert('ia-alert', 'ok', 'XML copiado para a área de transferência!');
+      } catch (e) {
+        const ta = document.createElement('textarea');
+        ta.value = iaLastXml;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        setAlert('ia-alert', 'ok', 'XML copiado para a área de transferência!');
+      }
+    }
+
+    function baixarXmlIa() {
+      if (!iaLastXml) {
+        setAlert('ia-alert', 'warn', 'Ainda não há XML gerado para baixar.');
+        return;
+      }
+      const blob = new Blob([iaLastXml], { type: 'application/xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = iaLastXml.includes('<NFSe') ? 'nfse_gerada.xml' : 'dps_gerada.xml';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function enviarXmlIaParaDanfse() {
+      if (!iaLastXml) {
+        setAlert('ia-alert', 'warn', 'Ainda não há XML gerado para abrir na Aba 1.');
+        return;
+      }
+      document.getElementById('dan-file').value = '';
+      document.getElementById('dan-xml').value = iaLastXml;
+      document.querySelectorAll('.tab-btn')[0].click();
+      inspecionarXmlDanfse();
+    }
+
+
+    carregarConfigIa();
+    carregarStatusSchemas();
+    setTimeout(checkRfbVersionBanner, 9000);
 
     toggleSimplesNfseFields();
     toggleBcnExtraFields();

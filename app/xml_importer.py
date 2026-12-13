@@ -1,4 +1,5 @@
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
 
@@ -50,7 +51,7 @@ def _to_float(val: str, default: float = 0.0) -> float:
 def _ensure_iso_tz(dh: str) -> str:
     val = (dh or "").strip()
     if not val:
-        return "2026-06-15T10:00:00-03:00"
+        return datetime.now(timezone(timedelta(hours=-3))).strftime("%Y-%m-%dT%H:%M:%S-03:00")
     if len(val) == 10:
         return f"{val}T10:00:00-03:00"
     if len(val) == 16:
@@ -453,8 +454,8 @@ def _parse_nfse(root: ET.Element, inf_nfse: ET.Element | None, dps: ET.Element |
     c_trib_nac = _text(c_serv, ["cTribNac"])
     c_trib_mun = _text(c_serv, ["cTribMun"])
     c_ind_op = _text(dps_ibscbs, ["cIndOp"])
-    cst = _text(dps_g_ibscbs, ["CST"]) or _text(dps_ibscbs, ["CST"]) or "000"
-    c_class_trib = _text(dps_g_ibscbs, ["cClassTrib"]) or _text(dps_ibscbs, ["cClassTrib"]) or "000001"
+    cst = _text(dps_ibscbs, ["valores", "trib", "CST"]) or _text(dps_g_ibscbs, ["CST"]) or _text(dps_ibscbs, ["CST"]) or "000"
+    c_class_trib = _text(dps_ibscbs, ["valores", "trib", "cClassTrib"]) or _text(dps_g_ibscbs, ["cClassTrib"]) or _text(dps_ibscbs, ["cClassTrib"]) or "000001"
     c_ativ_sn = _text(reg_trib, ["cAtvSN"])
 
     v_serv = _to_float(_text(dps_valores, ["vServPrest", "vServ"]))

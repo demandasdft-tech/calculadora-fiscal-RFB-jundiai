@@ -175,6 +175,7 @@ jobs:
             --collect-all starlette `
             --collect-all httpx `
             --collect-all anyio `
+            --collect-all lxml `
             --hidden-import multipart `
             --hidden-import tkinter `
             app\main.py

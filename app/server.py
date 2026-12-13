@@ -8,9 +8,17 @@ import httpx
 
 from app.engine_manager import EngineManager
 from app.xml_importer import parse_fiscal_xml
+from app.config_manager import get_public_config, load_config, save_config
+from app.agent_engine import run_fiscal_agent
+from app.schema_manager import (
+    check_and_update_schemas,
+    install_xsd_zip_bytes,
+    load_manifest,
+    validate_xml_with_xsd,
+)
 
 manager = EngineManager()
-app = FastAPI(title="Calculadora Fiscal RFB - Jundiaí (Hub Local)", version="0.3.0")
+app = FastAPI(title="Calculadora Fiscal RFB - Jundiaí (Hub Local)", version="0.4.0")
 
 _shutdown_hook: Optional[Callable[[], None]] = None
 
@@ -33,6 +41,37 @@ async def index():
 @app.get("/api/status")
 async def api_status():
     return await manager.get_status()
+
+
+@app.get("/api/version-check")
+async def api_version_check():
+    """Consulta /api/versao/status das calculadoras locais para saber se a RFB publicou base nova."""
+    urls = [
+        f"http://127.0.0.1:{manager.ports['regime_regular']}/api/versao/status",
+        f"http://127.0.0.1:{manager.ports['simples_nacional']}/api/versao/status",
+    ]
+    async with httpx.AsyncClient(timeout=6.0) as client:
+        for url in urls:
+            try:
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    d = resp.json()
+                    online = d.get("versaoDbRemota") is not None
+                    outdated = online and (not d.get("dbAtualizada", True) or not d.get("aplicacaoAtualizada", True))
+                    return {
+                        "checked": True,
+                        "online": online,
+                        "outdated": outdated,
+                        "local_app": d.get("versaoAplicacaoLocal"),
+                        "remote_app": d.get("versaoAplicacaoRemota"),
+                        "local_db": d.get("versaoDbLocal"),
+                        "remote_db": d.get("versaoDbRemota"),
+                        "local_db_date": d.get("dataDbLocal"),
+                        "remote_db_date": d.get("dataDbRemota"),
+                    }
+            except Exception:
+                continue
+    return {"checked": False, "online": False, "outdated": False}
 
 
 @app.post("/api/engines/restart")
@@ -58,6 +97,189 @@ async def api_logs(engine: str):
     return {"engine": engine, "log": manager.read_log(engine)}
 
 
+# ================= PARAMETRIZAÇÃO IA (GEMINI) =================
+@app.get("/api/config")
+async def api_get_config():
+    return get_public_config()
+
+
+@app.post("/api/config")
+async def api_save_config(request: Request):
+    data = await request.json()
+    save_config(data if isinstance(data, dict) else {})
+    return get_public_config()
+
+
+@app.post("/api/ia/models")
+async def api_ia_models(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    cfg = load_config()
+    req_key = str((body or {}).get("api_key") or "").strip()
+    api_key = req_key if (req_key and "..." not in req_key) else cfg.get("gemini_api_key", "")
+    if not api_key:
+        return JSONResponse({"erro": "Informe ou salve uma Chave API do Gemini primeiro."}, status_code=400)
+
+    url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(url, headers={"x-goog-api-key": api_key})
+        if resp.status_code != 200:
+            return JSONResponse({"erro": f"Google API retornou HTTP {resp.status_code}: {resp.text}"}, status_code=resp.status_code)
+        raw_models = resp.json().get("models", [])
+        models = []
+        for m in raw_models:
+            methods = m.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            name = (m.get("name") or "").replace("models/", "")
+            if "gemini" not in name.lower():
+                continue
+            models.append({
+                "id": name,
+                "displayName": m.get("displayName") or name,
+                "description": (m.get("description") or "")[:160],
+                "thinking": bool(m.get("thinking", False)),
+            })
+        models.sort(key=lambda x: x["id"], reverse=True)
+        return {"models": models}
+    except Exception as exc:
+        return JSONResponse({"erro": f"Falha ao consultar modelos do Gemini: {exc}"}, status_code=502)
+
+
+@app.post("/api/ia/test-connection")
+async def api_ia_test(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    cfg = load_config()
+    req_key = str((body or {}).get("api_key") or "").strip()
+    api_key = req_key if (req_key and "..." not in req_key) else cfg.get("gemini_api_key", "")
+    model = str((body or {}).get("model") or cfg.get("gemini_model") or "gemini-3.5-flash-lite").strip()
+
+    if not api_key:
+        return JSONResponse({"erro": "Informe ou salve uma Chave API do Gemini."}, status_code=400)
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "contents": [{"parts": [{"text": "Responda apenas: Conexao Gemini OK."}]}],
+        "generationConfig": {"maxOutputTokens": 30},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(url, headers={"x-goog-api-key": api_key, "Content-Type": "application/json"}, json=payload)
+        if resp.status_code != 200:
+            return JSONResponse({"erro": f"Erro HTTP {resp.status_code} ({model}): {resp.text}"}, status_code=resp.status_code)
+        data = resp.json()
+        text = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}])[0].get("text", "")
+        return {"ok": True, "model": model, "reply": text.strip()}
+    except Exception as exc:
+        return JSONResponse({"erro": f"Falha de conexão com Gemini: {exc}"}, status_code=502)
+
+
+@app.post("/api/ia/chat")
+async def api_ia_chat(request: Request):
+    try:
+        ctype = (request.headers.get("content-type") or "").lower()
+        attached_xml = ""
+        history = []
+        xsd_version = None
+        output_xml_type = "NFSe"
+        if "multipart/form-data" in ctype:
+            form = await request.form()
+            message = str(form.get("message") or "").strip()
+            xsd_version = str(form.get("xsd_version") or "").strip() or None
+            output_xml_type = str(form.get("output_xml_type") or "NFSe").strip()
+            hist_raw = str(form.get("history") or "[]")
+            import json as _json
+            try:
+                history = _json.loads(hist_raw)
+            except Exception:
+                history = []
+            up = form.get("xml_file")
+            if up is not None and hasattr(up, "read"):
+                raw = await up.read()
+                if raw:
+                    attached_xml = raw.decode("utf-8", errors="replace")
+            elif form.get("xml_text"):
+                attached_xml = str(form.get("xml_text"))
+        else:
+            body = await request.json()
+            message = str(body.get("message") or "").strip()
+            history = body.get("history") or []
+            attached_xml = str(body.get("xml") or "")
+            xsd_version = body.get("xsd_version") or None
+            output_xml_type = str(body.get("output_xml_type") or "NFSe").strip()
+
+        if not message:
+            return JSONResponse({"erro": "Digite uma instrução ou pergunta para o Assistente Fiscal."}, status_code=400)
+
+        result = await run_fiscal_agent(
+            user_message=message,
+            history=history,
+            manager=manager,
+            attached_xml=attached_xml,
+            xsd_version_override=xsd_version,
+            output_xml_type=output_xml_type,
+        )
+        return JSONResponse(result)
+    except ValueError as exc:
+        return JSONResponse({"erro": str(exc)}, status_code=400)
+    except Exception as exc:
+        return JSONResponse({"erro": str(exc)}, status_code=500)
+
+
+# ================= SCHEMAS XSD NFS-E =================
+@app.get("/api/schemas/status")
+async def api_schemas_status():
+    return load_manifest()
+
+
+@app.post("/api/schemas/check-update")
+async def api_schemas_check_update(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    cfg = load_config()
+    portal_url = str((body or {}).get("url") or cfg.get("xsd_source_url") or "").strip()
+    force = bool((body or {}).get("force", False))
+    try:
+        result = await check_and_update_schemas(portal_url, force=force)
+        return result
+    except Exception as exc:
+        return JSONResponse({"erro": str(exc)}, status_code=400)
+
+
+@app.post("/api/schemas/upload")
+async def api_schemas_upload(request: Request):
+    form = await request.form()
+    version = str(form.get("version") or "v1.02").strip()
+    up = form.get("zip_file")
+    if up is None or not hasattr(up, "read"):
+        return JSONResponse({"erro": "Envie um arquivo .zip contendo os .xsd."}, status_code=400)
+    raw = await up.read()
+    try:
+        info = install_xsd_zip_bytes(version, raw, source_url=f"upload:{getattr(up, 'filename', 'schema.zip')}")
+        return {"ok": True, "installed": info}
+    except Exception as exc:
+        return JSONResponse({"erro": str(exc)}, status_code=400)
+
+
+@app.post("/api/schemas/validate")
+async def api_schemas_validate(request: Request):
+    cfg = load_config()
+    version = request.query_params.get("version") or cfg.get("xsd_default_version", "v1.02")
+    raw_bytes = await _extract_xml_bytes(request)
+    if not raw_bytes.strip():
+        return JSONResponse({"erro": "Envie um XML para validar contra o XSD."}, status_code=400)
+    return validate_xml_with_xsd(raw_bytes, version=version)
+
+
+# ================= PARSER XML & PROXIES RFB =================
 async def _extract_xml_bytes(request: Request) -> bytes:
     ctype = (request.headers.get("content-type") or "").lower()
     if "application/json" in ctype:

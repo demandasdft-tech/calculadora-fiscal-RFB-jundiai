@@ -235,3 +235,11 @@ vendor_repos/
 *.jar
 *.exe
 .venv/
+
+# Configurações locais de IA e Schemas XSD baixados
+config_ia.json
+schemas/
+
+# Configurações locais de IA e Schemas XSD baixados
+config_ia.json
+schemas/
