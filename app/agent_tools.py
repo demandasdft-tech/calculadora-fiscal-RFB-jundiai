@@ -1,7 +1,8 @@
+import json
 import re
-from datetime import datetime, timedelta, timezone
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
 from xml.dom import minidom
 
 import httpx
@@ -11,8 +12,15 @@ from app.schema_manager import build_xsd_tree_summary, get_schemas_root, validat
 from app.xml_importer import parse_fiscal_xml
 
 
+def _now_brt_iso() -> str:
+    return datetime.now(timezone(timedelta(hours=-3))).strftime("%Y-%m-%dT%H:%M:%S-03:00")
+
+
+def _today_brt() -> str:
+    return datetime.now(timezone(timedelta(hours=-3))).strftime("%Y-%m-%d")
+
+
 def mask_sensitive_xml(xml_text: str) -> str:
-    """Mascara CNPJs, CPFs e nomes reais antes de enviar XML anexado ao Gemini (Art. 198 CTN)."""
     masked = re.sub(r"(<CNPJ>)\s*\d{14}\s*(</CNPJ>)", r"\1 00000000000191 \2", xml_text)
     masked = re.sub(r"(<CPF>)\s*\d{11}\s*(</CPF>)", r"\1 00000000000 \2", masked)
     masked = re.sub(r"(<xNome>)(.*?)(</xNome>)", r"\1CONTRIBUINTE_ANONIMIZADO\3", masked, flags=re.DOTALL)
@@ -48,12 +56,17 @@ def _fmt_dec(val: Any) -> str:
     return f"{num:.2f}"
 
 
-def _now_brt_iso() -> str:
-    return datetime.now(timezone(timedelta(hours=-3))).strftime("%Y-%m-%dT%H:%M:%S-03:00")
+def _clean_flag01(val: Any, default: str = "0") -> str:
+    s = str(val if val is not None else default).strip().lower()
+    if s in ("1", "true", "sim", "s"):
+        return "1"
+    if s in ("0", "false", "nao", "não", "n"):
+        return "0"
+    return default
 
 
-def _today_brt() -> str:
-    return datetime.now(timezone(timedelta(hours=-3))).strftime("%Y-%m-%d")
+def _clean_code(val: Any, default: str = "") -> str:
+    return re.sub(r"\s+", "", str(val if val is not None else default))
 
 
 def _normalize_dh_tz(val: Any, default: str | None = None) -> str:
@@ -75,19 +88,6 @@ def _normalize_dh_tz(val: Any, default: str | None = None) -> str:
     return fallback
 
 
-def _clean_flag01(val: Any, default: str = "0") -> str:
-    s = str(val if val is not None else default).strip().lower()
-    if s in ("1", "true", "sim", "s"):
-        return "1"
-    if s in ("0", "false", "nao", "não", "n"):
-        return "0"
-    return default
-
-
-def _clean_code(val: Any, default: str = "") -> str:
-    return re.sub(r"\s+", "", str(val if val is not None else default))
-
-
 def _sub(parent: ET.Element, tag: str, text: Any = None) -> ET.Element:
     el = ET.SubElement(parent, tag)
     if text is not None:
@@ -105,7 +105,7 @@ def _build_dps_element(dados: Dict[str, Any], with_xmlns: bool = True) -> ET.Ele
     ibscbs_in = dados.get("ibscbs") or {}
 
     c_loc_emi = _only_digits(ident.get("cLocEmi") or prest.get("cMun") or "3525904").zfill(7)[:7]
-    doc_prest = _only_digits(prest.get("cnpj_cpf") or prest.get("CNPJ") or prest.get("CPF") or "00000000000191")
+    doc_prest = _only_digits(prest.get("cnpj_cpf") or prest.get("CNPJ") or prest.get("CPF") or "44555666000177")
     is_cpf_prest = len(doc_prest) <= 11
     tp_insc_id = "1" if is_cpf_prest else "2"
     doc_padded = doc_prest.zfill(14)[:14]
@@ -114,7 +114,9 @@ def _build_dps_element(dados: Dict[str, Any], with_xmlns: bool = True) -> ET.Ele
     n_dps_pad = n_dps_raw.zfill(15)[:15]
     inf_id = f"DPS{c_loc_emi}{tp_insc_id}{doc_padded}{serie_num}{n_dps_pad}"
 
-    dh_emi = _normalize_dh_tz(ident.get("dhEmi"))
+    raw_dh = ident.get("dhEmi")
+    # Para o ADN não rejeitar com E0008, dhEmi padrão é o momento atual
+    dh_emi = _normalize_dh_tz(raw_dh) if raw_dh and str(raw_dh)[:4] <= "2026" else _now_brt_iso()
     d_compet = str(ident.get("dCompet") or dh_emi[:10]).strip()
 
     attrs = {"versao": "1.02"}
@@ -152,6 +154,7 @@ def _build_dps_element(dados: Dict[str, Any], with_xmlns: bool = True) -> ET.Ele
         _sub(end_p, "xLgr", str(prest.get("xLgr") or "Rua da Fiscalizacao")[:255])
         _sub(end_p, "nro", str(prest.get("nro") or "100")[:60])
         _sub(end_p, "xBairro", str(prest.get("xBairro") or "Centro")[:60])
+
     reg_t = _sub(p_el, "regTrib")
     op_sn = str(prest.get("opSimpNac") or "1")
     _sub(reg_t, "opSimpNac", op_sn)
@@ -216,10 +219,13 @@ def _build_dps_element(dados: Dict[str, Any], with_xmlns: bool = True) -> ET.Ele
     if val.get("pAliq") is not None and str(val.get("pAliq")) != "":
         _sub(t_mun, "pAliq", _fmt_dec(val.get("pAliq")))
 
-    has_fed = any(
+    # BLOQUEIO TRIBUTÁRIO: Simples Nacional NUNCA tem PIS/COFINS de Lucro Real ou retenções na fonte
+    is_simples = op_sn in ("2", "3")
+    has_fed = (not is_simples) and any(
         val.get(k) is not None and str(val.get(k)) != ""
         for k in ("cstPisCofins", "vPis", "vCofins", "vRetCP", "vRetIRRF", "vRetCSLL")
     )
+
     if has_fed:
         t_fed = _sub(trib, "tribFed")
         if val.get("cstPisCofins") is not None or float(val.get("vPis") or 0) > 0 or float(val.get("vCofins") or 0) > 0:
@@ -245,7 +251,7 @@ def _build_dps_element(dados: Dict[str, Any], with_xmlns: bool = True) -> ET.Ele
             _sub(t_fed, "vRetCSLL", _fmt_dec(val.get("vRetCSLL")))
 
     tot_trib = _sub(trib, "totTrib")
-    if op_sn in ("2", "3") and val.get("pTotTribSN") is not None:
+    if is_simples and val.get("pTotTribSN") is not None:
         _sub(tot_trib, "pTotTribSN", _fmt_dec(val.get("pTotTribSN")))
     elif any(val.get(k) is not None for k in ("vTotTribFed", "vTotTribEst", "vTotTribMun")):
         vt = _sub(tot_trib, "vTotTrib")
@@ -280,7 +286,6 @@ def build_dps_v102_xml(dados: Dict[str, Any]) -> str:
 
 
 def build_nfse_v102_xml(dados: Dict[str, Any]) -> str:
-    """Constrói XML completo da NFS-e v1.02 (com infNFSe, valores, IBSCBS calculado, DPS e Signature placeholder para ADN/DANFSe)."""
     ns = "http://www.sped.fazenda.gov.br/nfse"
     ident = dados.get("identificacao") or {}
     prest = dados.get("prestador") or {}
@@ -298,11 +303,11 @@ def build_nfse_v102_xml(dados: Dict[str, Any]) -> str:
     n_nfse_raw = str(int(_only_digits(ident.get("nNFSe") or ident.get("nDPS") or "1") or "1"))
     dh_proc = _normalize_dh_tz(ident.get("dhProc") or ident.get("dhEmi"))
     aamm = dh_proc[2:4] + dh_proc[5:7]
-    # Chave 50d após "NFS": 9 dig + 14 doc + 22 dig + 4 alnum + 1 dig
-    nfs_id = f"NFS{c_mun}{amb}{tp_insc}{doc_pad}{n_nfse_raw.zfill(13)[:13]}{aamm}0000100000"
+    amb_ger_id = str(ident.get("ambGer") or "1").strip()
+    nfs_id = f"NFS{c_mun}{amb_ger_id}{tp_insc}{doc_pad}{n_nfse_raw.zfill(13)[:13]}{aamm}0000100000"
 
     root = ET.Element("NFSe", {"xmlns": ns, "versao": "1.02"})
-    inf = _sub(root, "infNFSe", )
+    inf = _sub(root, "infNFSe")
     inf.set("Id", nfs_id)
 
     _sub(inf, "xLocEmi", str(ident.get("xLocEmi") or "Jundiai"))
@@ -313,16 +318,18 @@ def build_nfse_v102_xml(dados: Dict[str, Any]) -> str:
     _sub(inf, "xTribNac", str(serv.get("xTribNac") or "Prestacao de servicos conforme codigo tributario nacional.")[:600])
     if serv.get("xNBS"):
         _sub(inf, "xNBS", str(serv["xNBS"])[:600])
+    amb_ger = str(ident.get("ambGer") or "1").strip()
     _sub(inf, "verAplic", str(ident.get("verAplic") or "CalcRFB_1.0")[:20])
-    _sub(inf, "ambGer", amb)
-    _sub(inf, "verCalcIBSCBS", "1.7.3")
+    _sub(inf, "ambGer", amb_ger)
+    if amb_ger == "2":
+        _sub(inf, "verCalcIBSCBS", "1.7.3")
     _sub(inf, "tpEmis", "1")
-    _sub(inf, "procEmi", "1")
+    if amb_ger == "2":
+        _sub(inf, "procEmi", "1")
     _sub(inf, "cStat", "100")
     _sub(inf, "dhProc", dh_proc)
     _sub(inf, "nDFSe", n_nfse_raw)
 
-    # Emitente
     em = _sub(inf, "emit")
     if is_cpf_prest:
         _sub(em, "CPF", doc_prest.zfill(11)[:11])
@@ -339,7 +346,6 @@ def build_nfse_v102_xml(dados: Dict[str, Any]) -> str:
     _sub(end_n, "UF", str(prest.get("UF") or "SP")[:2].upper())
     _sub(end_n, "CEP", _only_digits(prest.get("CEP") or "13201000").zfill(8)[:8])
 
-    # Valores da NFS-e (ISSQN e Líquido)
     v_serv = float(val.get("vServ") or 1000.0)
     v_desc = float(val.get("vDescIncond") or 0.0)
     p_aliq = float(val.get("pAliq") if val.get("pAliq") is not None else 2.0)
@@ -347,13 +353,14 @@ def build_nfse_v102_xml(dados: Dict[str, Any]) -> str:
     v_issqn = round(v_bc_iss * (p_aliq / 100.0), 2) if str(val.get("tribISSQN") or "1") == "1" else 0.0
     tp_ret_iss = str(val.get("tpRetISSQN") or "1")
     v_ret_iss = v_issqn if tp_ret_iss in ("2", "3") else 0.0
-    v_ret_fed = (
-        float(val.get("vRetCP") or 0)
-        + float(val.get("vRetIRRF") or 0)
-        + float(val.get("vRetCSLL") or 0)
-    )
-    if str(val.get("tpRetPisCofins") or "") in ("1", "3", "4"):
-        v_ret_fed += float(val.get("vPis") or 0) + float(val.get("vCofins") or 0)
+
+    is_simples = str(prest.get("opSimpNac") or "1") in ("2", "3")
+    v_ret_fed = 0.0
+    if not is_simples:
+        v_ret_fed = float(val.get("vRetCP") or 0) + float(val.get("vRetIRRF") or 0) + float(val.get("vRetCSLL") or 0)
+        if str(val.get("tpRetPisCofins") or "") in ("1", "3", "4"):
+            v_ret_fed += float(val.get("vPis") or 0) + float(val.get("vCofins") or 0)
+
     v_tot_ret = round(v_ret_iss + v_ret_fed, 2)
     v_liq = max(0.0, round(v_serv - v_desc - v_tot_ret, 2))
 
@@ -364,8 +371,8 @@ def build_nfse_v102_xml(dados: Dict[str, Any]) -> str:
     _sub(v_el, "vTotalRet", _fmt_dec(v_tot_ret))
     _sub(v_el, "vLiq", _fmt_dec(v_liq))
 
-    # Grupo IBSCBS calculado dentro de infNFSe (NT 009 v1.02)
-    v_bc_ibscbs = float(calc.get("vBC") if calc.get("vBC") is not None else max(0.0, v_bc_iss - v_issqn - float(val.get("vPis") or 0) - float(val.get("vCofins") or 0)))
+    # IBSCBS
+    v_bc_ibscbs = float(calc.get("vBC") if calc.get("vBC") is not None else v_bc_iss)
     p_ibs_uf = float(calc.get("pIBSUF") if calc.get("pIBSUF") is not None else 0.10)
     p_ibs_mun = float(calc.get("pIBSMun") if calc.get("pIBSMun") is not None else 0.00)
     p_cbs = float(calc.get("pCBS") if calc.get("pCBS") is not None else 0.90)
@@ -418,11 +425,9 @@ def build_nfse_v102_xml(dados: Dict[str, Any]) -> str:
         g_cbs = _sub(tot_c, "gCBS")
         _sub(g_cbs, "vCBS", _fmt_dec(v_cbs))
 
-    # DPS embutida dentro de infNFSe
     dps_el = _build_dps_element(dados, with_xmlns=False)
     inf.append(dps_el)
 
-    # Signature placeholder compatível com xmldsig-core-schema (para passar XSD antes da re-assinatura no ADN)
     ds_ns = "http://www.w3.org/2000/09/xmldsig#"
     sig = _sub(root, "Signature")
     sig.set("xmlns", ds_ns)
@@ -450,6 +455,47 @@ def build_nfse_v102_xml(dados: Dict[str, Any]) -> str:
     return minidom.parseString(raw_bytes).toprettyxml(indent="  ", encoding="utf-8").decode("utf-8")
 
 
+async def _testar_xml_no_motor_rfb(xml_str: str, manager: EngineManager) -> Dict[str, Any]:
+    """Extrai os dados do XML gerado e submete imediatamente aos motores oficiais da RFB."""
+    try:
+        parsed = parse_fiscal_xml(xml_str.encode("utf-8"))
+        sug = parsed.get("payloadsSugeridos") or {}
+        is_simples = str(parsed.get("CRT") or "") in ("1", "2") or str(parsed.get("opSimpNac") or "") in ("2", "3")
+        dh = str(parsed.get("dhFatoGerador") or "")
+        ano = int(dh[:4]) if dh[:4].isdigit() else 2026
+
+        if is_simples:
+            if ano < 2027:
+                return {
+                    "sucesso": False,
+                    "aviso_fiscal": (
+                        f"ATENÇÃO REGULATÓRIA: Fato gerador informado ({dh[:10]}) é anterior a 2027. "
+                        "No Simples Nacional, o IBS/CBS não vigora em 2026 (período de teste restrito ao regime regular). "
+                        "Para testar o cálculo do Simples Nacional na RFB, a data deve ser a partir de 2027-01-01."
+                    ),
+                    "codigo": "REGRA_SIMPLES_VIGENCIA_2027",
+                }
+            url = f"http://127.0.0.1:{manager.ports['simples_nacional']}/api/calculadora/observabilidade/simples-nacional/nao-assistido"
+            p = sug.get("simplesNacionalNfse") or {}
+            if not p.get("aliquotasEfetivas"):
+                p["aliquotasEfetivas"] = {
+                    "fatorR": False,
+                    "impedimentoSublimite": False,
+                    "anexoIII": {"pCBSSN": "0.90", "pIBSSN": "1.50", "semRedistribuicaoISS": {"pCBSSN": "0.90", "pIBSSN": "1.50"}},
+                }
+            res = await _tool_post_json(url, p)
+            ok = res.get("http_status") == 200
+            return {"sucesso": ok, "motor": "simples_nacional", "status": res.get("http_status"), "resposta": res.get("resposta")}
+        else:
+            url = f"http://127.0.0.1:{manager.ports['regime_regular']}/api/calculadora/observabilidade/regime-geral"
+            p = sug.get("regimeRegular") or {}
+            res = await _tool_post_json(url, p)
+            ok = res.get("http_status") == 200
+            return {"sucesso": ok, "motor": "regime_regular", "status": res.get("http_status"), "resposta": res.get("resposta")}
+    except Exception as exc:
+        return {"sucesso": False, "erro": str(exc)}
+
+
 async def execute_tool(
     name: str,
     args: Dict[str, Any],
@@ -457,18 +503,17 @@ async def execute_tool(
     default_xsd_version: str = "v1.02",
 ) -> Dict[str, Any]:
     try:
-        if name == "gerar_e_validar_nfse_completa":
+        if name in ("gerar_e_validar_nfse_completa", "gerar_e_validar_dps_nfse"):
             ver = str(args.get("version") or default_xsd_version)
             dados = args.get("dados") or args
-            xml_str = build_nfse_v102_xml(dados)
+            xml_str = build_nfse_v102_xml(dados) if name == "gerar_e_validar_nfse_completa" else build_dps_v102_xml(dados)
             xsd_res = validate_xml_with_xsd(xml_str.encode("utf-8"), version=ver)
-            return {"xml": xml_str, "validacao_xsd": xsd_res}
-        if name == "gerar_e_validar_dps_nfse":
-            ver = str(args.get("version") or default_xsd_version)
-            dados = args.get("dados") or args
-            xml_str = build_dps_v102_xml(dados)
-            xsd_res = validate_xml_with_xsd(xml_str.encode("utf-8"), version=ver)
-            return {"xml": xml_str, "validacao_xsd": xsd_res}
+            rfb_test = await _testar_xml_no_motor_rfb(xml_str, manager)
+            return {
+                "xml": xml_str,
+                "validacao_xsd": xsd_res,
+                "teste_motor_rfb": rfb_test,
+            }
         if name == "obter_estrutura_completa_dps":
             ver = str(args.get("version") or default_xsd_version)
             root_el = str(args.get("elemento_raiz") or "DPS")
@@ -638,117 +683,60 @@ _DADOS_DESC = (
     "prestador {cnpj_cpf, IM, xNome, cMun, UF('SP'), CEP, xLgr, nro, xBairro, opSimpNac('1'=NãoOptante,'2'=MEI,'3'=ME/EPP), regApTribSN('1'|'2'|'3'), regEspTrib('0')}; "
     "tomador {cnpj_cpf, xNome, cMun, CEP, xLgr, nro, xBairro}; "
     "servico {cLocPrestacao, cTribNac(6dig), cTribMun(3dig), cNBS(9dig), xTribNac, xNBS, xDescServ}; "
-    "valores {vServ, vDescIncond, tribISSQN('1'), tpRetISSQN('1'=Não Retido,'2'=Retido pelo Tomador,'3'=Retido p/ Intermediário), pAliq, cstPisCofins('01'), vBCPisCofins, pAliqPis, pAliqCofins, vPis, vCofins, tpRetPisCofins, vRetCP, vRetIRRF, vRetCSLL, vTotTribFed, vTotTribEst, vTotTribMun, pTotTribSN}; "
+    "valores {vServ, vDescIncond, tribISSQN('1'), tpRetISSQN('1'=Não Retido,'2'=Retido Tomador), pAliq, cstPisCofins('01'-somente se NÃO for Simples), vBCPisCofins, pAliqPis, pAliqCofins, vPis, vCofins, tpRetPisCofins, vRetCP, vRetIRRF, vRetCSLL, vTotTribFed, vTotTribEst, vTotTribMun, pTotTribSN}; "
     "ibscbs {indFinal('0'|'1'), cIndOp(6dig), tpOper('1'), CST('000'), cClassTrib('000001')}; "
-    "ibscbs_calculado (para NFSe completa) {vBC, pIBSUF, pRedAliqUF, pAliqEfetUF, vIBSUF, pIBSMun, pRedAliqMun, pAliqEfetMun, vIBSMun, pCBS, pRedAliqCBS, pAliqEfetCBS, vCBS}."
+    "ibscbs_calculado {vBC, pIBSUF, pRedAliqUF, pAliqEfetUF, vIBSUF, pIBSMun, pRedAliqMun, pAliqEfetMun, vIBSMun, pCBS, pRedAliqCBS, pAliqEfetCBS, vCBS}."
 )
-
 
 TOOL_DECLARATIONS: List[Dict[str, Any]] = [
     {
         "name": "gerar_e_validar_nfse_completa",
-        "description": "Gera XML completo da NFS-e v1.02 (<NFSe><infNFSe>...<IBSCBS>...<DPS>...<Signature>) para uso no DANFSe e no ADN (POST /dfe), validando imediatamente no NFSe_v1.02.xsd.",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {
-                "version": {"type": "STRING", "description": "'v1.02' (padrão)."},
-                "dados": {"type": "OBJECT", "description": _DADOS_DESC},
-            },
-            "required": ["dados"],
-        },
+        "description": "Gera XML completo da NFS-e v1.02 (<NFSe><infNFSe>...<IBSCBS>...<DPS>...<Signature>) para uso no DANFSe e no ADN, validando no XSD E testando nos motores da RFB.",
+        "parameters": {"type": "OBJECT", "properties": {"version": {"type": "STRING"}, "dados": {"type": "OBJECT", "description": _DADOS_DESC}}, "required": ["dados"]},
     },
     {
         "name": "gerar_e_validar_dps_nfse",
-        "description": "Gera XML de DPS isolada (<DPS versao='1.02'>) para emissão na Sefin e valida imediatamente no DPS_v1.02.xsd.",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {
-                "version": {"type": "STRING", "description": "'v1.02' (padrão)."},
-                "dados": {"type": "OBJECT", "description": _DADOS_DESC},
-            },
-            "required": ["dados"],
-        },
+        "description": "Gera XML de DPS isolada (<DPS versao='1.02'>) para emissão na Sefin, validando no XSD E testando nos motores da RFB.",
+        "parameters": {"type": "OBJECT", "properties": {"version": {"type": "STRING"}, "dados": {"type": "OBJECT", "description": _DADOS_DESC}}, "required": ["dados"]},
     },
     {
         "name": "consultar_tabelas_rfb",
-        "description": "Consulta tabelas oficiais do banco SQLite da RFB (CST, cClassTrib, NBS, NCM, municípios SP, fundamentações e atividades Simples cAtivSN).",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {
-                "tipo": {"type": "STRING", "description": "cst_cbs_ibs, cclasstrib_cbs_ibs, nbs, nbs_codigo, ncm, ncm_codigo, fundamentacoes, municipios_sp, atividades_simples."},
-                "filtro": {"type": "STRING"},
-                "data_vigencia": {"type": "STRING"},
-            },
-            "required": ["tipo"],
-        },
+        "description": "Consulta tabelas oficiais do SQLite (CST, cClassTrib, NBS, NCM, municípios SP, fundamentações e atividades Simples).",
+        "parameters": {"type": "OBJECT", "properties": {"tipo": {"type": "STRING"}, "filtro": {"type": "STRING"}, "data_vigencia": {"type": "STRING"}}, "required": ["tipo"]},
     },
     {
         "name": "validar_indicador_operacao_nfse",
         "description": "Valida cIndOp + NBS + cClassTrib na NFS-e e retorna o local de incidência.",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {
-                "cIndOp": {"type": "STRING"},
-                "nbs": {"type": "STRING"},
-                "cClassTrib": {"type": "STRING"},
-                "data": {"type": "STRING"},
-                "cTribNac": {"type": "STRING"},
-            },
-            "required": ["cIndOp", "nbs", "cClassTrib", "data"],
-        },
+        "parameters": {"type": "OBJECT", "properties": {"cIndOp": {"type": "STRING"}, "nbs": {"type": "STRING"}, "cClassTrib": {"type": "STRING"}, "data": {"type": "STRING"}, "cTribNac": {"type": "STRING"}}, "required": ["cIndOp", "nbs", "cClassTrib", "data"]},
     },
     {
         "name": "calcular_regime_regular",
         "description": "Calcula CBS, IBS e IS no motor oficial do Regime Regular (18081).",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {"payload": {"type": "OBJECT"}},
-            "required": ["payload"],
-        },
+        "parameters": {"type": "OBJECT", "properties": {"payload": {"type": "OBJECT"}}, "required": ["payload"]},
     },
     {
         "name": "calcular_simples_nacional",
-        "description": "Calcula CBS e IBS no motor do Simples Nacional (18082).",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {"modo": {"type": "STRING"}, "payload": {"type": "OBJECT"}},
-            "required": ["modo", "payload"],
-        },
+        "description": "Calcula CBS e IBS no motor do Simples Nacional (18082). Lembrete: para tpDoc=91 (NFS-e), a vigência no motor inicia em 2027-01-01.",
+        "parameters": {"type": "OBJECT", "properties": {"modo": {"type": "STRING"}, "payload": {"type": "OBJECT"}}, "required": ["modo", "payload"]},
     },
     {
         "name": "calcular_base_unificada_nfse",
-        "description": "Calcula a base limpa de CBS/IBS da NFS-e (baseRG e baseSN).",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {"payload": {"type": "OBJECT"}},
-            "required": ["payload"],
-        },
+        "description": "Calcula a base limpa de CBS/IBS da NFS-e.",
+        "parameters": {"type": "OBJECT", "properties": {"payload": {"type": "OBJECT"}}, "required": ["payload"]},
     },
     {
         "name": "analisar_xml_existente",
         "description": "Analisa um XML existente e valida contra o XSD.",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {"xml": {"type": "STRING"}, "xsd_version": {"type": "STRING"}},
-            "required": ["xml"],
-        },
+        "parameters": {"type": "OBJECT", "properties": {"xml": {"type": "STRING"}, "xsd_version": {"type": "STRING"}}, "required": ["xml"]},
     },
     {
         "name": "obter_estrutura_completa_dps",
-        "description": "Retorna a árvore completa do XSD (DPS ou NFSe).",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {"version": {"type": "STRING"}, "elemento_raiz": {"type": "STRING"}},
-            "required": ["version"],
-        },
+        "description": "Retorna a árvore completa do XSD.",
+        "parameters": {"type": "OBJECT", "properties": {"version": {"type": "STRING"}, "elemento_raiz": {"type": "STRING"}}, "required": ["version"]},
     },
     {
         "name": "validar_xml_gerado_xsd",
-        "description": "Valida manualmente uma string XML contra o XSD oficial local.",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {"xml": {"type": "STRING"}, "version": {"type": "STRING"}},
-            "required": ["xml"],
-        },
+        "description": "Valida manualmente uma string XML contra o XSD oficial.",
+        "parameters": {"type": "OBJECT", "properties": {"xml": {"type": "STRING"}, "version": {"type": "STRING"}}, "required": ["xml"]},
     },
 ]

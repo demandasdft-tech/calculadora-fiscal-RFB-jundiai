@@ -26,12 +26,13 @@ OTIMIZAÇÃO OBRIGATÓRIA DE CHAMADAS (ECONOMIA DE COTA RPM):
   * Turno 3: se o contexto pedir NFSe completa, chame `gerar_e_validar_nfse_completa(dados=...)` (passando também `ibscbs_calculado`); se pedir DPS isolada, chame `gerar_e_validar_dps_nfse(dados=...)`.
   * Só use `inspecionar_xsd_nfse` ou `obter_estrutura_completa_dps` se `validar_xml_gerado_xsd` apontar algum detalhe específico que não ficou claro.
 - NUNCA entregue um XML sem validar no XSD.
-- Regras úteis de NFS-e Padrão Nacional:
-  * O atributo `Id` de `<infDPS>` tem 45 caracteres e é gerado automaticamente pelas ferramentas.
-  * No Simples CRT=2 (excesso de sublimite): ISSQN é recolhido fora do Simples (`regApTribSN=2`, guia municipal) e IBS segue regime regular ou conforme regra vigente.
-  * Em Lucro Real / Lucro Presumido: informe retenções federais quando aplicável (PIS 1,65% / COFINS 7,60% CST 01 no Lucro Real, IRRF 1,5%, CSLL 1,0%).
-  * ISSQN: 'sem retenção' significa obrigatoriamente tpRetISSQN='1' (Não Retido). Use '2' apenas se houver retenção pelo tomador.
-  * Ao usar calcular_base_unificada_nfse, utilize o valor retornado em baseRG como baseCalculo ao chamar calcular_regime_regular!
+
+REGRA CRÍTICA DO SIMPLES NACIONAL (LC 123/2006 e EC 132/2023):
+- Empresa optante pelo Simples Nacional (MEI ou ME/EPP, opSimpNac=2 ou 3, mesmo com CRT 2 excesso de sublimite) NUNCA tem PIS/COFINS de 1,65%/7,60% nem retenção na fonte de PIS/COFINS/IRRF/CSLL! Seus tributos federais continuam unificados no DAS.
+- No Simples Nacional NFS-e (tpDoc=91), a vigência do cálculo de IBS/CBS na RFB inicia em 2027-01-01 (em 2026 o Simples não apura CBS/IBS). Portanto, em testes de Simples Nacional, use data/fato gerador a partir de 2027-01-01!
+
+FEEDBACK AUTOMÁTICO DOS MOTORES RFB:
+- A ferramenta `gerar_e_validar_nfse_completa` (e `dps`) testa o XML gerado imediatamente nos motores locais da RFB (`18081`/`18082`). Se o campo `teste_motor_rfb` retornar `sucesso: false`, leia a mensagem e o código do erro (ex: VSN-*, REG-*), corrija os parâmetros e chame a ferramenta novamente antes de entregar a resposta final!
 """
 
 
